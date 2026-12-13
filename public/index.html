@@ -1,9 +1,9 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>邮笺 · 运营管理</title><link rel="stylesheet" href="/admin/admin.css"></head>
-<body><header><b>邮笺</b>　运营管理 <small>V2.0</small><button id="exit">退出</button></header>
+<body><header><b>邮笺</b>　运营管理 <small>V2.0</small><button id="exit" hidden>退出</button></header>
 <main>
-<form id="login"><h1>管理员验证</h1><label>后台访问令牌<input type="password" id="key" autocomplete="off" required></label><label>动态验证码<input id="otp" inputmode="numeric" maxlength="6" required></label><button>进入后台</button></form>
+<form id="login"><h1>管理员验证</h1><label>后台访问令牌<input type="password" id="key" autocomplete="off" required></label><label>动态验证码<input id="otp" inputmode="numeric" autocomplete="one-time-code" placeholder="6 位数字，可直接粘贴" required></label><small>微软验证器请选择「其他账户」中的 Activation Admin。登录后有效期 30 分钟。</small><button id="enter">进入后台</button></form>
 <p id="msg" role="status"></p>
 <section hidden id="work">
 <h1>运营概览</h1><div id="stats"></div>
@@ -25,4 +25,4 @@
 <article><h2>追踪与试用</h2><form id="settings"><label>免费每月封数<input name="monthly" type="number" min="0" max="10000" required></label><label>试用天数<input name="trial" type="number" min="0" max="90" required></label><label><input name="active" type="checkbox"> 允许新增追踪</label><button>保存策略</button></form></article>
 <article><h2>兑换码</h2><form id="issue"><label>会员天数<input name="days" type="number" value="30" min="1" max="3660" required></label><label>数量<input name="count" type="number" min="1" max="100" value="1" required></label><button>生成兑换码</button></form><p>有效期 90 天，明文只显示一次。请及时保存。</p><pre id="codes"></pre><button id="revoke">作废未使用的兑换码</button></article>
 <article><h2>最近操作</h2><div id="history"></div></article>
-</section></main><script src="/admin/admin.js"></script></body></html>
+</section></main><script src="/admin/admin.js?v=3"></script></body></html>

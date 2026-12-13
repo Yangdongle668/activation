@@ -18,11 +18,31 @@ test('admin setup without environment mail credentials',async t=>{
  const server=createApp(db,env,null,send).app.listen(0,'127.0.0.1');
  await new Promise(r=>server.once('listening',r));
  t.after(async()=>{server.close();await db.close()});
+ let cookie='';
  const post=async(path,body,status=200,token=env.ADMIN_TOKEN)=>{
   const res=await fetch('http://127.0.0.1:'+server.address().port+'/v1/'+path,{
-   method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+token,'x-otp':new TOTP({secret:env.ADMIN_TOTP}).generate()},body:JSON.stringify(body)});
+   method:'POST',headers:{'content-type':'application/json',cookie:token===env.ADMIN_TOKEN?cookie:'',authorization:'Bearer '+token},body:JSON.stringify(body)});
+  if(path==='admin/login'&&status===200){
+   const header=res.headers.get('set-cookie');
+   for(const flag of ['HttpOnly','Secure','SameSite=Strict','Max-Age=1800'])assert.ok(header.includes(flag));
+   cookie=header.split(';')[0];
+  }
   const out=await res.json();assert.equal(res.status,status,path+' '+out.error);return out;
  };
+ await t.test('login once, separate diagnostics, reject drift, replay and logged-out sessions',async()=>{
+  const otp=new TOTP({secret:env.ADMIN_TOTP}),token=env.ADMIN_TOKEN;
+  const auth=(value,status)=>post('admin/login',{token,otp:value},status);
+  assert.equal((await post('admin/login',{token:'x'},401)).error,'ADMIN_TOKEN');
+  assert.equal((await auth('123',401)).error,'ADMIN_OTP');
+  assert.equal((await auth(otp.generate({timestamp:Date.now()-180000}),401)).error,'ADMIN_CLOCK');
+  const old=otp.generate({timestamp:Date.now()-30000});
+  await auth(old,200);
+  await auth(old,401);
+  await post('admin/overview',{});
+  await post('admin/logout',{});
+  await post('admin/overview',{},401);
+  await auth(otp.generate(),200);
+ });
  const email='member@example.org',smtp={host:'smtp.example.org',port:465,secure:true,user:'qa',password:'test-private-credential',from:'qa@example.org',to:email};
  await t.test('unconfigured service and rejected settings',async()=>{
   assert.equal((await post('admin/overview',{})).smtp,null);

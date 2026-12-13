@@ -25,7 +25,7 @@ export function createApp(db,env,mail,send=deliver){
  const fallback=env.PUBLIC_ORIGIN||(env.DOMAIN?'https://'+env.DOMAIN+(env.PUBLIC_SUFFIX||''):'');
  if(!(/^[a-f0-9]{64}$/.test(env.APP_SECRET))||
  !/^[a-f0-9]{64}$/.test(env.ADMIN_TOKEN)||env.ADMIN_TOKEN===env.APP_SECRET||!/^[A-Z2-7]{32,}$/.test(env.ADMIN_TOTP))throw Error('Check origin and independent secrets');
- const totp=new TOTP({secret:env.ADMIN_TOTP});
+ const totp=new TOTP({secret:env.ADMIN_TOTP,algorithm:'SHA1',digits:6,period:30});
  const mac=s=>createHmac('sha256',env.APP_SECRET).update(s).digest('hex');
  const key=Buffer.from(mac('vault'),'hex');
  function seal(v){
@@ -263,8 +263,44 @@ export function createApp(db,env,mail,send=deliver){
    }
  };
  app.get(['/o/:id/:s/:token','/l/:id/:s/:token'],gate(600,60000),collect);
+ const admins=new Map(),lifetime=30*60000;
+ const adminCookie='__Host-youjian-admin';
+ const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/'};
+ const cookieKey=req=>mac('admin:'+((req.get('cookie')||'').match(/(?:^|;\s*)__Host-youjian-admin=([0-9a-f]{64})(?:;|$)/)?.[1]||''));
+ let lastStep=-1;
+ app.get('/v1/admin/session',(req,res)=>{
+   res.json({lifetime:Math.max(0,(admins.get(cookieKey(req))||0)-Date.now())});
+ });
+ app.post('/v1/admin/login',gate(10,60000),async(req,res)=>{
+   if(!req.is('application/json'))fail(415,'JSON');
+   const {token,otp}=req.body||{};
+   if(typeof token!=='string'||!eq(token,env.ADMIN_TOKEN))fail(401,'ADMIN_TOKEN');
+   const now=Date.now();
+   if(typeof otp!=='string'||!/^\d{6}$/.test(otp))fail(401,'ADMIN_OTP');
+   const delta=totp.validate({token:otp,timestamp:now,window:1});
+   if(delta===null){
+     const drift=totp.validate({token:otp,timestamp:now,window:10});
+     fail(401,drift===null?'ADMIN_OTP':'ADMIN_CLOCK');
+   }
+   const step=Math.floor(now/30000)+delta;
+   if(step<=lastStep)fail(401,'ADMIN_USED');
+   lastStep=step;
+   for(const [key,until] of admins)if(until<=now)admins.delete(key);
+   admins.delete(cookieKey(req));
+   const value=randomBytes(32).toString('hex');
+   admins.set(mac('admin:'+value),now+lifetime);
+   res.cookie(adminCookie,value,{...cookieOptions,maxAge:lifetime});
+   res.json({ok:true,lifetime});
+ });
  app.post('/v1/admin/:op',gate(40,60000),async(req,res)=>{
-   if(!eq(session(req),env.ADMIN_TOKEN)||totp.validate({token:req.get('x-otp')||'',window:1})===null)fail(401,'ADMIN');
+   if(!req.is('application/json'))fail(415,'JSON');
+   const key=cookieKey(req);
+   if(req.params.op==='logout'){
+     admins.delete(key);
+     res.clearCookie(adminCookie,cookieOptions);
+     return res.json({ok:true});
+   }
+   if((admins.get(key)||0)<=Date.now())fail(401,'ADMIN_SESSION');
    const op=req.params.op,b=req.body||{},reason=trim(b.reason,100);
    if(op==='smtpTest'||op==='smtpSave')return res.json(await smtpAdmin(op,b));
    const result=await db.transaction(async c=>{

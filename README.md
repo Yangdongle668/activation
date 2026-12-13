@@ -26,6 +26,22 @@ git clone https://github.com/Yangdongle668/activation.git && cd activation && ba
 
 打开 https://mail.example.com/admin/ 登录。后台令牌和动态码独立于会员邮箱，未配置 SMTP 时仍可登录。
 
+#### 使用 Microsoft Authenticator
+
+在自己的服务器私密终端中进入部署目录，运行以下命令。二维码只在终端生成，使用当前运行容器内的密钥，不会重置旧绑定。
+
+```bash
+docker compose exec -T app node src/admin-qr.mjs
+```
+
+打开 Microsoft Authenticator，点加号，选择“其他账户”，扫码添加 Youjian / Activation Admin。不要使用 Microsoft 个人账号或工作账号的验证码。二维码与 ADMIN_TOTP 等价，请勿分享或放进在线二维码工具。深色终端下若出现折行请拉宽窗口。
+
+在 HTTPS 后台输入当前容器的 ADMIN_TOKEN 和新生成的 6 位动态码。可粘贴带空格的验证码。登录有效期为 30 分钟，刷新后保留，退出或服务重启后失效。管理会话使用安全 Cookie，请在浏览器允许本站 Cookie，反代需保留 Set-Cookie 和 Cookie。不要重复使用已成功登录的动态码。
+
+遇到时间偏差请同步手机和宿主机时钟。若仍提示令牌不匹配，可在私密终端运行 `docker compose exec -T app printenv ADMIN_TOKEN` 核对，勿截图或转发。后台登录不使用 SMTP 邮件验证码。
+
+#### 服务参数
+
 - **网站与追踪**　首次自动带出当前 HTTPS 根地址，核对后点击保存。邮件内的追踪地址以保存值为准。未保存网站地址时新安装不会预留追踪。允许追踪的目标域名用英文逗号分隔，可留空关闭链接追踪。仅填写自己控制且无开放跳转、无敏感路径的站点。
 - **验证码发件邮箱**　填写 SMTP 主机、加密方式、登录账号、密码或授权码、发件邮箱、自己的测试收件邮箱。465 使用隐式 TLS，587 强制 STARTTLS，均校验证书。仅发送测试不会保存。测试并保存会另发一封，SMTP 服务器接受后加密写入数据库并立即启用。请检查收件箱确认实际送达。
 - **修改配置**　保留相同主机、端口与登录账号时，可留空密码沿用。更换这些参数需重新输入密码。测试失败保留原配置。服务器不会向后台返回已存密码。

@@ -16,10 +16,13 @@ test('independent cloud',async t=>{
  await new Promise(r=>server.once('listening',r));
  t.after(async()=>{server.close();await db.close()});
  const base='http://127.0.0.1:'+server.address().port;
+ let cookie='';
  const call=async(path,b={},token='',status=200)=>{
-   const r=await fetch(base+'/v1/'+path,{method:'POST',body:JSON.stringify(b),headers:{'content-type':'application/json',authorization:'Bearer '+token,'x-otp':new TOTP({secret:env.ADMIN_TOTP}).generate()}});
+   const r=await fetch(base+'/v1/'+path,{method:'POST',body:JSON.stringify(b),headers:{'content-type':'application/json',authorization:'Bearer '+token,cookie:token===env.ADMIN_TOKEN?cookie:''}});
+   if(path==='admin/login')cookie=r.headers.get('set-cookie').split(';')[0];
    const o=await r.json();assert.equal(r.status,status,path+' '+JSON.stringify(o));return o;
  };
+ await call('admin/login',{token:env.ADMIN_TOKEN,otp:new TOTP({secret:env.ADMIN_TOTP}).generate()});
  const admin=(p,b)=>call('admin/'+p,{reason:'test',...b},env.ADMIN_TOKEN);
  const login=async(email)=>{
    await call('auth/code',{email});
