@@ -17,7 +17,7 @@ services:
     build: .
     environment:
       DATABASE_URL: postgres://activation:${DB_PASSWORD:?}@db/activation
-      PUBLIC_ORIGIN: https://${DOMAIN:?}
+      PUBLIC_ORIGIN: https://${DOMAIN:?}${PUBLIC_SUFFIX:-}
       APP_SECRET: ${APP_SECRET:?}
       ADMIN_TOKEN: ${ADMIN_TOKEN:?}
       ADMIN_TOTP: ${ADMIN_TOTP:?}
@@ -37,7 +37,8 @@ services:
     image: caddy:2-alpine
     environment:
       DOMAIN: ${DOMAIN:?}
-    ports: ["80:80","443:443"]
+      PUBLIC_SUFFIX: ${PUBLIC_SUFFIX:-}
+    ports: ["80:80","${WEB_PORT:-443}:${WEB_PORT:-443}"]
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - certificates:/data

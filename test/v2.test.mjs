@@ -9,7 +9,7 @@ import {createApp} from '../src/service.mjs';
 test('independent cloud',async t=>{
  const db=new PGlite();
  await db.exec(await readFile(new URL('../src/schema.sql',import.meta.url),'utf8'));
- const env={ADMIN_TOKEN:'a'.repeat(64),ADMIN_TOTP:'J'.repeat(32),APP_SECRET:'c'.repeat(64),LINK_HOSTS:'products.test',PUBLIC_ORIGIN:'https://cloud.test'};
+ const env={ADMIN_TOKEN:'a'.repeat(64),ADMIN_TOTP:'J'.repeat(32),APP_SECRET:'c'.repeat(64),LINK_HOSTS:'products.test',PUBLIC_ORIGIN:'https://cloud.test:1763'};
  let code;
  const {app,prune}=createApp(db,env,async(_,c)=>{code=c});
  const server=app.listen(0,'127.0.0.1');
