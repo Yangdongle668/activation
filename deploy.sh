@@ -24,8 +24,21 @@ fi
 chmod 600 .env
 dc=(docker compose --env-file .env -f compose.yaml)
 "${dc[@]}" config --quiet
+# Never use --remove-orphans on a shared host. Only retire our own old web service.
+ids=$("${dc[@]}" ps --all --quiet)
+for id in $ids; do
+  details=$(docker container inspect --format '{{index .Config.Labels "com.docker.compose.service"}}|{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.project.working_dir"}}|{{.State.Status}}' "$id") || continue
+  IFS='|' read -r service image directory status <<< "$details"
+  [[ "$service" == web && "$image" == caddy:2-alpine && "$directory" == "$(pwd -P)" ]] || continue
+  case "$status" in
+    running|restarting)
+      echo "停止当前项目的旧版 Caddy 容器，保留容器和数据卷。"
+      docker container stop "$id" >/dev/null ;;
+    *) echo "当前项目的旧版 Caddy 已停止，新版不会启动它。" ;;
+  esac
+done
 echo "正在启动邮笺服务，保留已有数据库卷和密钥。"
-"${dc[@]}" up -d --build --wait --wait-timeout 180
+"${dc[@]}" up -d --build --wait --wait-timeout 180 db app
 probe=http://127.0.0.1:1763
 curl --noproxy '*' -fsS --retry 5 --retry-connrefused --max-time 5 "$probe/health" | grep -q '"service":"activation"' || fail "健康检查失败，请检查 docker compose ps 和日志。"
 echo "本机健康检查通过 $probe/health"

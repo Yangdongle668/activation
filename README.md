@@ -32,7 +32,7 @@ git clone https://github.com/Yangdongle668/activation.git && cd activation && ba
 
 ### 已有服务升级
 
-先备份数据库和 .env。若旧版在用内置 Caddy，在拉取新版前用旧版配置执行 `docker compose stop web` 释放端口。再在原目录执行 `git pull --ff-only && bash deploy.sh`。不要删除数据卷。通过 1Panel 配置 HTTPS，检查原追踪链接仍能访问，必要时保留旧域名和端口转发。
+先备份数据库和 .env。旧版 activation-web-1 若因 80 端口占用启动失败，不必停止 Nginx 或释放 80。脚本只启动 db 和 app，并检查同一 Compose 项目和工作目录中镜像为 caddy:2-alpine 的旧 web 容器。已停止的旧容器不会启动，仍运行的旧 Caddy 会被停止，容器和卷均保留。不要使用 --remove-orphans 或 down -v。请在原目录执行 `git pull --ff-only && bash deploy.sh`。不要删除数据卷。通过 1Panel 配置 HTTPS，检查原追踪链接仍能访问，必要时保留旧域名和端口转发。
 
 旧版 .env 的 SMTP_URL、MAIL_FROM、DOMAIN、PUBLIC_SUFFIX、LINK_HOSTS 仅作旧配置兼容。后台保存后数据库设置优先。迁移并验证成功后，可从 .env 中去掉这些旧值并重新部署。保留 DB_PASSWORD、APP_SECRET、ADMIN_TOKEN、ADMIN_TOTP。APP_SECRET 用于保护发信凭据及其他加密数据，必须备份。
 
