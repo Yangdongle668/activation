@@ -7,6 +7,20 @@
 <p id="msg" role="status"></p>
 <section hidden id="work">
 <h1>运营概览</h1><div id="stats"></div>
+<article><h2>网站与追踪 <span id="siteState"></span></h2>
+<form id="site"><label>公网 HTTPS 地址<input name="origin" type="url" required placeholder="https://mail.example.com"></label>
+<label>允许追踪的链接域名<input name="links" placeholder="可留空，多个域名用英文逗号分隔"></label>
+<button>保存网站设置</button></form><p>请使用 1Panel 中已绑定证书的网站地址。邮件内的追踪链接将使用此地址。</p></article>
+<article><h2>验证码发件邮箱 <span id="mailState"></span></h2>
+<form id="smtp" autocomplete="off">
+<label>SMTP 服务器<input name="host" required placeholder="smtp.example.com"></label>
+<label>端口与加密方式<select name="port"><option value="465">465 · SSL/TLS</option><option value="587">587 · STARTTLS</option></select></label>
+<label>登录账号<input name="user" required></label>
+<label>密码或授权码<input name="password" type="password" autocomplete="new-password"></label>
+<label>发件邮箱<input name="from" type="email" required></label>
+<label>测试收件邮箱<input name="to" type="email" required placeholder="填写你自己的邮箱"></label>
+<div><button value="smtpTest" class="secondary">仅发送测试</button> <button value="smtpSave">测试并保存</button></div>
+</form><p id="mailResult" role="status">测试邮件被服务器接受后才会保存新配置。请检查测试收件箱。</p></article>
 <article><h2>会员与设备</h2><div id="members"></div><button id="prev">上一页</button> <button id="next">下一页</button></article>
 <article><h2>追踪与试用</h2><form id="settings"><label>免费每月封数<input name="monthly" type="number" min="0" max="10000" required></label><label>试用天数<input name="trial" type="number" min="0" max="90" required></label><label><input name="active" type="checkbox"> 允许新增追踪</label><button>保存策略</button></form></article>
 <article><h2>兑换码</h2><form id="issue"><label>会员天数<input name="days" type="number" value="30" min="1" max="3660" required></label><label>数量<input name="count" type="number" min="1" max="100" value="1" required></label><button>生成兑换码</button></form><p>有效期 90 天，明文只显示一次。请及时保存。</p><pre id="codes"></pre><button id="revoke">作废未使用的兑换码</button></article>

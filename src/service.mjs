@@ -1,3 +1,4 @@
+import {domain,legacy,deliver} from './smtp.mjs';
 import express from 'express';
 import {rateLimit} from 'express-rate-limit';
 import helmet from 'helmet';
@@ -20,9 +21,9 @@ const limit=(m)=>caps(m)==='free'?1:3;
 const trim=(s,n)=>typeof s==='string'?s.trim().slice(0,n):'';
 const devices=(c,id)=>rows(c,'SELECT id,name,seen FROM devices WHERE owner=$1 AND expires>$2 ORDER BY seen DESC,id',id,Date.now());
 const gate=(n,ms)=>rateLimit({limit:n,windowMs:ms,standardHeaders:true,legacyHeaders:false,message:{error:'RATE_LIMIT'}});
-export function createApp(db,env,mail){
- const origin=new URL(env.PUBLIC_ORIGIN).origin;
- if(!origin.startsWith('https://')||origin!==env.PUBLIC_ORIGIN||!(/^[a-f0-9]{64}$/.test(env.APP_SECRET))||
+export function createApp(db,env,mail,send=deliver){
+ const fallback=env.PUBLIC_ORIGIN||(env.DOMAIN?'https://'+env.DOMAIN+(env.PUBLIC_SUFFIX||''):'');
+ if(!(/^[a-f0-9]{64}$/.test(env.APP_SECRET))||
  !/^[a-f0-9]{64}$/.test(env.ADMIN_TOKEN)||env.ADMIN_TOKEN===env.APP_SECRET||!/^[A-Z2-7]{32,}$/.test(env.ADMIN_TOTP))throw Error('Check origin and independent secrets');
  const totp=new TOTP({secret:env.ADMIN_TOTP});
  const mac=s=>createHmac('sha256',env.APP_SECRET).update(s).digest('hex');
@@ -35,7 +36,29 @@ export function createApp(db,env,mail){
    const b=Buffer.from(s,'base64'),d=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));
    d.setAuthTag(b.subarray(-16));return JSON.parse(Buffer.concat([d.update(b.subarray(12,-16)),d.final()]).toString());
  }
- const hosts=(env.LINK_HOSTS||'').toLowerCase().split(',').map(s=>s.trim()).filter(Boolean);
+ const hostList=cfg=>(cfg.link_hosts??env.LINK_HOSTS??'').toLowerCase().split(',').map(s=>s.trim()).filter(Boolean);
+ async function smtpConfig(c){
+   const row=await one(c,'SELECT secret FROM smtp_config WHERE id=1');
+   return row?open(row.secret):legacy(env);
+ }
+ async function smtpAdmin(op,b){
+   const previous=await smtpConfig(db);
+   const host=trim(b.host,253).toLowerCase(),user=trim(b.user,320),port=b.port,secure=b.secure;
+   check(domain.test(host)&&!host.endsWith('.local')&&[465,587].includes(port)&&secure===(port===465)&&user&&!/[\r\n]/.test(user),'SMTP_INPUT');
+   const from=emailOf({email:b.from}),to=emailOf({email:b.to});
+   const same=previous&&['host','port','secure','user'].every(k=>previous[k]===({host,port,secure,user})[k]);
+   const password=b.password||(same&&previous.password);
+   check(typeof password==='string'&&password.length>0&&password.length<=2048,'SMTP_PASSWORD');
+   const config={host,port,secure,user,from,password};
+   try{await send(config,to,null)}catch(e){
+     fail(502,e.code==='EAUTH'?'SMTP_AUTH':'SMTP_FAILED');
+   }
+   await db.transaction(async c=>{
+     if(op==='smtpSave')await rows(c,'INSERT INTO smtp_config VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET secret=$1',seal(config));
+     await rows(c,'INSERT INTO audit(action,subject,stamp,reason) VALUES($1,$2,$3,$4)',op,'SMTP',Date.now(),op==='smtpSave'?'测试后启用':'测试发件');
+   });
+   return {ok:true};
+ }
  const app=express();
  app.disable('x-powered-by');
  if(env.ONE_PROXY==='1')app.set('trust proxy',1);
@@ -52,10 +75,12 @@ export function createApp(db,env,mail){
  };
  app.post('/v1/auth/code',gate(8,600000),async(req,res)=>{
    const email=emailOf(req.body),h=mac('email:'+email);
+   const config=mail?null:await smtpConfig(db);
+   if(!mail&&!config)fail(503,'MAIL_FAILED');
    const code=String(randomInt(1000000)).padStart(6,'0'),now=Date.now();
    const digest=mac('otp:'+h+code);
    if(!await one(db,'INSERT INTO challenges VALUES($1,$2,0,$3) ON CONFLICT(email_hash) DO UPDATE SET code_hash=$2,attempts=0,created=$3 WHERE challenges.created<$4 RETURNING created',h,digest,now,now-60000))fail(429,'WAIT');
-   try{await mail(email,code)}catch{await rows(db,'DELETE FROM challenges WHERE email_hash=$1 AND code_hash=$2',h,digest);fail(502,'MAIL_FAILED')}
+   try{if(mail)await mail(email,code);else await send(config,email,code)}catch{await rows(db,'DELETE FROM challenges WHERE email_hash=$1 AND code_hash=$2',h,digest);fail(502,'MAIL_FAILED')}
    res.json({ok:true,wait:60});
  });
  async function grant(c,m,days,kind,id){
@@ -65,11 +90,12 @@ export function createApp(db,env,mail){
  }
  async function snapshot(c,m,device){
    const cfg=await one(c,'SELECT * FROM settings WHERE id=1');
+   const hosts=hostList(cfg);
    const count=await one(c,"SELECT count(*) AS used FROM tracks WHERE owner=$1 AND month=$2 AND status NOT IN ('cancelled','expired')",m.id,month());
    const plan=caps(m);
    return {member:m.id,email:open(m.email),salt:mac('salt:'+m.id),plan,expires:Number(m.expires),device,devices:await devices(c,m.id),
      deviceLimit:limit(m),trialDays:m.trial?0:cfg.trial,used:Number(count.used),quota:plan==='free'?cfg.monthly:null,
-     links:plan!=='free'&&hosts.length>0,linkHosts:plan!=='free'?hosts:[],enabled:cfg.active,now:Date.now()};
+     links:plan!=='free'&&hosts.length>0,linkHosts:plan!=='free'?hosts:[],enabled:cfg.active&&!!(cfg.public_origin||fallback),now:Date.now()};
  }
  app.post('/v1/auth/verify',gate(25,600000),async(req,res)=>{
    const b=req.body,email=emailOf(b),h=mac('email:'+email);
@@ -131,11 +157,11 @@ export function createApp(db,env,mail){
    await rows(c,'UPDATE vouchers SET used_by=$1 WHERE digest=$2',m.id,h);
    await grant(c,m,v.days,'voucher',h);
  });
- function publicUrl(id,slot){
+ function publicUrl(id,slot,origin=''){
    const route=slot===-1?'o':'l';
    return origin+'/'+route+'/'+id+'/'+slot+'/'+mac('track:'+id+':'+slot)+(slot===-1?'.gif':'');
  }
- function safeLink(s){
+ function safeLink(s,origin,hosts){
    if(typeof s!=='string'||s.length>1024||/[%?#@\\]|(?:token|reset|unsubscribe|login|auth|password|sign[-_]?in)/i.test(s))return false;
    try{
      const u=new URL(s);
@@ -143,7 +169,10 @@ export function createApp(db,env,mail){
    }catch{return false}
  }
  member('tracks/reserve',async(c,m,b)=>{
-   check(uuid(b.sendKey)&&/^[a-f0-9]{64}$/.test(b.digest)&&Array.isArray(b.links)&&b.links.length<=20&&b.links.every(safeLink),'INVALID_LINK');
+   const cfg=await one(c,'SELECT * FROM settings WHERE id=1');
+   const origin=cfg.public_origin||fallback,hosts=hostList(cfg);
+   if(!origin)fail(503,'PAUSED');
+   check(uuid(b.sendKey)&&/^[a-f0-9]{64}$/.test(b.digest)&&Array.isArray(b.links)&&b.links.length<=20&&b.links.every(s=>safeLink(s,origin,hosts)),'INVALID_LINK');
    check(typeof b.pixel==='boolean'&&(b.pixel||b.links.length));
    const hash=mac(JSON.stringify([b.digest,b.pixel,b.links]));
    const existing=await one(c,'SELECT * FROM tracks WHERE owner=$1 AND send_key=$2',m.id,b.sendKey);
@@ -158,7 +187,7 @@ export function createApp(db,env,mail){
      const premium=info.plan!=='free',now=Date.now();
      await rows(c,"INSERT INTO tracks VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'reserved',$11)",id,m.id,b.sendKey,b.digest,hash,month(),premium,now,now+day*(premium?365:7),b.pixel,seal(b.links));
    }
-   return {trackId:id,pixelUrl:b.pixel?publicUrl(id,-1):'',redirects:b.links.map((_,i)=>publicUrl(id,i))};
+   return {trackId:id,pixelUrl:b.pixel?publicUrl(id,-1,origin):'',redirects:b.links.map((_,i)=>publicUrl(id,i,origin))};
  });
  async function find(c,m,b){
    check(uuid(b.trackId));
@@ -213,7 +242,7 @@ export function createApp(db,env,mail){
    const slot=Number(s);
    let target='';
    try{
-     if(!uuid(id)||!(pixel?s==='-1':/^(?:[0-9]|1[0-9])$/.test(s))||!eq(req.path,publicUrl(id,slot).slice(origin.length)))return;
+     if(!uuid(id)||!(pixel?s==='-1':/^(?:[0-9]|1[0-9])$/.test(s))||!eq(req.path,publicUrl(id,slot)))return;
      const row=await one(db,'SELECT owner,links,created,status FROM tracks WHERE id=$1',id);
      if(!row||Date.now()-Number(row.created)>=365*day||row.status==='cancelled')return;
      if(!pixel)target=open(row.links)[slot]||'';
@@ -237,10 +266,14 @@ export function createApp(db,env,mail){
  app.post('/v1/admin/:op',gate(40,60000),async(req,res)=>{
    if(!eq(session(req),env.ADMIN_TOKEN)||totp.validate({token:req.get('x-otp')||'',window:1})===null)fail(401,'ADMIN');
    const op=req.params.op,b=req.body||{},reason=trim(b.reason,100);
+   if(op==='smtpTest'||op==='smtpSave')return res.json(await smtpAdmin(op,b));
    const result=await db.transaction(async c=>{
      if(op==='overview'){
+       const cfg=await one(c,'SELECT * FROM settings');
+       const smtp=await smtpConfig(c);
+       if(smtp)delete smtp.password;
        const list=await rows(c,'SELECT id,email,plan,expires,frozen,created FROM members ORDER BY created DESC LIMIT 100 OFFSET $1',Math.max(0,Number(b.offset)||0));
-       return {members:list.map(m=>({...m,email:open(m.email).replace(/^(.).*@/,'$1***@'),plan:caps(m)})),config:await one(c,'SELECT * FROM settings'),
+       return {members:list.map(m=>({...m,email:open(m.email).replace(/^(.).*@/,'$1***@'),plan:caps(m)})),config:{...cfg,public_origin:cfg.public_origin||fallback,link_hosts:hostList(cfg).join(',')},smtp,
          stats:await one(c,"SELECT (SELECT count(*) FROM members) AS members,(SELECT count(*) FROM tracks WHERE status='active') AS tracks,(SELECT count(*) FROM events WHERE published) AS events"),
          audit:await rows(c,'SELECT * FROM audit ORDER BY seq DESC LIMIT 40')};
      }
@@ -255,6 +288,15 @@ export function createApp(db,env,mail){
          await rows(c,'INSERT INTO vouchers(digest,suffix,days,expires) VALUES($1,$2,$3,$4)',mac('voucher:'+code),code.slice(-6),days,Date.now()+90*day);
          data.codes.push(code);
        }
+     }else if(op==='site'){
+       const origin=trim(b.origin,300).toLowerCase().replace(/\/$/,'');
+       let url;
+       try{url=new URL(origin)}catch{fail(400,'SITE')}
+       check(url.protocol==='https:'&&url.origin===origin&&domain.test(url.hostname),'SITE');
+       check(typeof b.links==='string'&&b.links.length<=4096,'SITE');
+       const hosts=hostList({link_hosts:b.links});
+       check(hosts.every(h=>domain.test(h)&&h!==url.hostname),'SITE');
+       await rows(c,'UPDATE settings SET public_origin=$1,link_hosts=$2 WHERE id=1',origin,[...new Set(hosts)].join(','));
      }else if(op==='settings'){
        check(Number.isInteger(b.monthly)&&b.monthly>=0&&b.monthly<=10000&&Number.isInteger(b.trial)&&b.trial>=0&&b.trial<=90&&typeof b.active==='boolean');
        await rows(c,'UPDATE settings SET monthly=$1,trial=$2,active=$3',b.monthly,b.trial,b.active);

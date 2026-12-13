@@ -4,10 +4,14 @@ const date=t=>Number(t)?new Date(Number(t)).toLocaleString():'—';
 async function req(op,b={}){
  const r=await fetch('/v1/admin/'+op,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key,'x-otp':$('otp').value},body:JSON.stringify(b)});
  if(r.status===401){$('otp').value=prompt('请输入当前动态验证码')||'';if($('otp').value)return reqOnce(op,b)}
- if(!r.ok)throw Error('操作未完成，请检查输入及验证信息。');
+ if(!r.ok)await explain(r);
  return r.json()
 }
-async function reqOnce(op,b){const r=await fetch('/v1/admin/'+op,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key,'x-otp':$('otp').value},body:JSON.stringify(b)});if(!r.ok)throw Error('验证失败或操作受限');return r.json()}
+async function reqOnce(op,b){const r=await fetch('/v1/admin/'+op,{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+key,'x-otp':$('otp').value},body:JSON.stringify(b)});if(!r.ok)await explain(r);return r.json()}
+async function explain(r){
+ const {error}=await r.json().catch(()=>({}));
+ throw Error(({SMTP_INPUT:'请核对 SMTP 主机名、加密方式和账号。',SMTP_PASSWORD:'首次配置或更换主机、账号、端口时需填写密码。',SMTP_AUTH:'登录失败，请核对 SMTP 账号和授权码。',SMTP_FAILED:'发件失败，请检查服务器、TLS 证书、网络和发件地址。',EMAIL:'邮箱地址格式错误。',SITE:'请填写 HTTPS 根地址及有效的目标域名，目标不能是本站。',ADMIN:'管理令牌或动态验证码错误。'})[error]||'操作失败，请核对输入和登录状态。');
+}
 async function run(fn){if(busy)return;busy=true;$('msg').textContent='';try{await fn()}catch(e){$('msg').textContent=e.message;window.scrollTo(0,0)}finally{busy=false}}
 function row(box,label,items=[]){
  const line=document.createElement('div'),text=document.createElement('span');text.textContent=label;line.className='line';line.append(text);
@@ -15,7 +19,19 @@ function row(box,label,items=[]){
  $(box).append(line)
 }
 async function load(){
- const {stats,members,audit,config}=await req('overview',{offset});
+ const {stats,members,audit,config,smtp}=await req('overview',{offset});
+ const site=$('site').elements,mail=$('smtp').elements;
+ if(!$('site').dataset.dirty){
+  site.origin.value=config.public_origin||(location.protocol==='https:'?location.origin:'');
+  site.links.value=config.link_hosts;
+ }
+ $('siteState').textContent=config.public_origin?'已配置':'待保存';
+ $('mailState').textContent=smtp?'已启用':'待配置';
+ if(!$('smtp').dataset.dirty){
+  for(const k of ['host','port','user','from'])mail[k].value=smtp?.[k]??(k==='port'?465:'');
+  mail.password.value='';
+  mail.password.placeholder=smtp?'留空沿用，变更账号或服务器需重填':'输入密码或授权码';
+ }
  $('login').hidden=true;$('work').hidden=false;
  $('stats').textContent='会员 '+stats.members+'　　追踪中 '+stats.tracks+'　　事件 '+stats.events;
  $('members').replaceChildren();$('history').replaceChildren();
@@ -32,6 +48,40 @@ async function change(op,b){
  if(data.codes)$('codes').textContent=data.codes.join('\n');
  await load()
 }
+for(const id of ['site','smtp'])$(id).oninput=()=>{$(id).dataset.dirty='1'};
+$('site').onsubmit=e=>{
+ e.preventDefault();
+ const f=e.target.elements;
+ run(async()=>{
+  await req('site',{origin:f.origin.value,links:f.links.value,reason:'更新网站和追踪域名'});
+  delete $('site').dataset.dirty;
+  await load();
+  $('siteState').textContent='已保存';
+ });
+};
+$('smtp').onsubmit=e=>{
+ e.preventDefault();
+ const op=e.submitter?.value||'smtpTest',form=e.target;
+ const data=Object.fromEntries(new FormData(form));
+ data.port=Number(data.port);data.secure=data.port===465;
+ run(async()=>{
+  const status=$('mailResult');
+  status.textContent='正在发送测试邮件…';
+  const buttons=form.querySelectorAll('button,input,select');
+  for(const button of buttons)button.disabled=true;
+  try{
+   await req(op,data);
+   const saved=op==='smtpSave';
+   status.textContent=saved?'邮件服务器已接受测试邮件，新配置已启用。':'邮件服务器已接受测试邮件，配置尚未保存。';
+   if(saved){
+    form.elements.password.value='';
+    delete form.dataset.dirty;
+    await load();
+   }
+  }catch(err){status.textContent=err.message+' 未更改已保存的配置。'}
+  finally{for(const button of buttons)button.disabled=false}
+ });
+};
 $('login').onsubmit=e=>{e.preventDefault();key=$('key').value;$('key').value='';run(load)};
 $('settings').onsubmit=e=>{e.preventDefault();const f=e.target.elements;run(()=>change('settings',{monthly:+f.monthly.value,trial:+f.trial.value,active:f.active.checked}))};
 $('issue').onsubmit=e=>{e.preventDefault();const f=e.target.elements;run(()=>change('issue',{count:+f.count.value,days:+f.days.value}))};

@@ -2,51 +2,45 @@
 
 独立的会员、兑换、设备和邮件追踪服务。Windows 和 Android 使用同一 HTTPS 根地址。无需 CRM、CRM 登录或 CRM 数据库。用户邮箱仍由客户端直接通过 IMAP 和 SMTP 收发。本服务的 SMTP 仅发送会员验证码。
 
-## Docker 一键部署（Linux）
+## Docker 一键部署 · 1Panel 管理 HTTPS
 
-需要 Docker Engine、Docker Compose v2.20 以上、Bash、curl 和 Docker 操作权限。使用独立目录，已有安装请在原目录更新，以便复用原数据库卷和 .env。无需在宿主机安装 Node 或 PostgreSQL。
+新安装仅启动应用和 PostgreSQL。应用仅在宿主机 127.0.0.1:1763 提供 HTTP，数据库不发布端口。脚本不要求填写域名、SMTP 或证书，不申请证书，不占用 80、443 端口。
 
-### 方式一　公网 HTTPS 1763
+### 1. 启动服务
 
-将专用域名解析到服务器，检查 A 和 AAAA 记录。放行 TCP 1763 和 80。Caddy 在 1763 提供 HTTPS，80 用于自动签发和续期证书。端口已被占用时请选方式二。
+Linux 服务器需要 Docker Engine、Docker Compose v2.20 以上、Bash、curl 和 Docker 操作权限。已解压源码包时，进入含 compose.yaml 的目录执行 `bash deploy.sh`。也可以执行以下命令从仓库安装。
 
 ```bash
 git clone https://github.com/Yangdongle668/activation.git && cd activation && bash deploy.sh
 ```
 
-若已解压源码包，在含 compose.yaml 的目录直接运行 `bash deploy.sh`。首次运行按提示输入以下内容。
+首次运行生成权限为 600 的 .env。通过 1Panel 文件管理在项目目录显示隐藏文件，查看 ADMIN_TOKEN 和 ADMIN_TOTP。前者用于登录，后者用于绑定身份验证器。不要把配置文件放到公开网站目录。再次执行脚本会复用配置和原数据库卷。
 
-1. 公网域名，例如 mailcloud.example.com，不含协议、路径或端口。
-2. 验证码 SMTP 主机名、端口、账号、密码或授权码。直接输入原始密码，脚本自动编码。465 直接 TLS，587 强制 STARTTLS。
-3. 已验证的发件邮箱，回车默认使用 SMTP 用户名。
-4. 链接追踪允许的目标域名，可留空关闭。多个用英文逗号分隔，只填自己控制且无开放跳转、无敏感路径的站点。
+### 2. 在 1Panel 配置网站
 
-脚本生成权限为 600 的 .env，创建随机独立密钥，构建镜像，启动数据库、应用和 Caddy 并检查健康状态。数据库不对外映射。客户端填写 https://mailcloud.example.com:1763 ，后台位于 https://mailcloud.example.com:1763/admin/ 。请换成实际域名。
+1. 将专用域名解析到服务器，创建反向代理网站。代理目标填 `http://127.0.0.1:1763`，原样转发所有路径，保留 Host，覆盖 X-Forwarded-For 为客户端 IP。服务信任一层反向代理。
+2. 在 1Panel 为此网站配置证书并启用强制 HTTPS。不要将 1763 端口暴露到公网。若反代在独立容器网络中，其 127.0.0.1 指向容器自身，需使用宿主机网络或连接应用的 Docker 网络后代理到 http://app:8080。
+3. 访问 https://mail.example.com/health ，应返回 activation 和 version 2。将示例域名换成自己的网站域名。健康检查不检验 SMTP。
 
-### 方式二　已有宿主机 HTTPS 反向代理
+### 3. 在网页后台完成配置
 
-首次安装使用以下命令，适合由宿主机上的 Nginx、宝塔等管理证书的服务器。
+打开 https://mail.example.com/admin/ 登录。后台令牌和动态码独立于会员邮箱，未配置 SMTP 时仍可登录。
 
-```bash
-git clone https://github.com/Yangdongle668/activation.git && cd activation && bash deploy.sh --proxy
-```
+- **网站与追踪**　首次自动带出当前 HTTPS 根地址，核对后点击保存。邮件内的追踪地址以保存值为准。未保存网站地址时新安装不会预留追踪。允许追踪的目标域名用英文逗号分隔，可留空关闭链接追踪。仅填写自己控制且无开放跳转、无敏感路径的站点。
+- **验证码发件邮箱**　填写 SMTP 主机、加密方式、登录账号、密码或授权码、发件邮箱、自己的测试收件邮箱。465 使用隐式 TLS，587 强制 STARTTLS，均校验证书。仅发送测试不会保存。测试并保存会另发一封，SMTP 服务器接受后加密写入数据库并立即启用。请检查收件箱确认实际送达。
+- **修改配置**　保留相同主机、端口与登录账号时，可留空密码沿用。更换这些参数需重新输入密码。测试失败保留原配置。服务器不会向后台返回已存密码。
 
-此模式仅映射 127.0.0.1:1763，不启动内置 Caddy。在已有反向代理中将专用 HTTPS 域名的所有路径转发至 http://127.0.0.1:1763 ，保留路径和 Host，覆盖 X-Forwarded-For 为真实客户端 IP。只信任一层代理。不要把本机 HTTP 端口暴露到公网。代理本身在独立容器中时，容器里的 127.0.0.1 无法访问宿主机，请改用宿主机代理或方式一。
+### 已有服务升级
 
-脚本在此模式仅检查本机应用。配置反代后从外网访问 https://mailcloud.example.com/health ，应返回 activation 和 version 2。客户端填写 https://mailcloud.example.com ，后台位于 /admin/。
+先备份数据库和 .env。若旧版在用内置 Caddy，在拉取新版前用旧版配置执行 `docker compose stop web` 释放端口。再在原目录执行 `git pull --ff-only && bash deploy.sh`。不要删除数据卷。通过 1Panel 配置 HTTPS，检查原追踪链接仍能访问，必要时保留旧域名和端口转发。
 
-### 重复执行与排查
-
-- 两种方式都可在原目录再次执行 `bash deploy.sh`，自动沿用现有 .env。不要删除 .env、数据库卷或更换项目名。不要使用 `docker compose down -v`。
-- 旧安装若未设置 WEB_PORT 和 PUBLIC_SUFFIX，继续使用原 443 地址。迁移到直连 1763 时，在 .env 中加入两行 `WEB_PORT=1763` 和 `PUBLIC_SUFFIX=:1763`，放行端口后重新运行脚本。旧邮件中的链接仍指向旧地址，请保留旧地址的转发。
-- 反代模式通过 .env 中的 `COMPOSE_FILE=compose.yaml:compose.proxy.yaml` 保存。直连切换到反代前先用原配置执行 `docker compose stop web`，去掉 WEB_PORT、PUBLIC_SUFFIX 并写入上述 COMPOSE_FILE 行。切换前备份配置和数据库，并同步调整客户端地址。
-- 检查 `docker compose ps` 和 `docker compose logs --tail=60`。首次申请证书可能需要等待。健康检查通过后还需用自己的邮箱验证验证码送达，避免向真实客户发送测试邮件。不要公开 .env 或完整 Compose 配置。
+旧版 .env 的 SMTP_URL、MAIL_FROM、DOMAIN、PUBLIC_SUFFIX、LINK_HOSTS 仅作旧配置兼容。后台保存后数据库设置优先。迁移并验证成功后，可从 .env 中去掉这些旧值并重新部署。保留 DB_PASSWORD、APP_SECRET、ADMIN_TOKEN、ADMIN_TOTP。APP_SECRET 用于保护发信凭据及其他加密数据，必须备份。
 
 ## 操作
 
 - 后台位于 /admin/。在身份验证器中以 Base32 导入 ADMIN_TOTP，使用 6 位、30 秒、SHA1 动态码和 ADMIN_TOKEN 进入。建议在反代同时限制 /admin/ 与 /v1/admin/ 的管理来源。不要把管理令牌填写到客户端。
 - 可按原因开通、冻结、解冻、签发兑换码、撤销未兑换码、调整免费额度与试用天数、暂停新增追踪。兑换码有效期 90 天，明文只返回一次。冻结会清除登录会话。管理员操作保留 180 天。
-- 客户端在邮笺会员中填写部署脚本显示的会员服务地址，用验证码登录。普通收发与标准阅读回执可离线于会员服务工作。会员设备限制默认为免费 1 台，试用与 VIP 3 台。会话有效期 30 天。
+- 客户端在邮笺会员中填写后台保存的公网 HTTPS 根地址，用验证码登录。普通收发与标准阅读回执可离线于会员服务工作。会员设备限制默认为免费 1 台，试用与 VIP 3 台。会话有效期 30 天。
 - 默认试用 14 天。免费每 UTC 自然月 20 封，按信号分类保留首次记录 7 天。试用与 VIP 不设月度额度，保留 365 天。链接追踪需要试用或 VIP，单封至多 20 个合规链接。
 - 追踪记录以一封邮件为单位。图片请求、链接请求、预加载、代理与扫描信号均不能证明收件人本人阅读。收件人禁用图片可能没有记录。用户须按自身业务要求告知收件人并获得相应授权。
 

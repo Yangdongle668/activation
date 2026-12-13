@@ -26,4 +26,7 @@ CREATE TABLE IF NOT EXISTS events(
  UNIQUE(track,kind,slot,signal,bucket));
 CREATE INDEX IF NOT EXISTS event_lookup ON events(track,seq);
 CREATE TABLE IF NOT EXISTS settings(id int PRIMARY KEY, monthly int NOT NULL, trial int NOT NULL, active boolean NOT NULL);
-INSERT INTO settings VALUES (1,20,14,true) ON CONFLICT DO NOTHING;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS link_hosts text;
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS public_origin text;
+CREATE TABLE IF NOT EXISTS smtp_config(id int PRIMARY KEY CHECK(id=1), secret text NOT NULL);
+INSERT INTO settings(id,monthly,trial,active) VALUES (1,20,14,true) ON CONFLICT DO NOTHING;

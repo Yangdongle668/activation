@@ -1,8 +1,0 @@
-https://{$DOMAIN}{$PUBLIC_SUFFIX} {
-    tls {
-        issuer acme {
-            disable_tlsalpn_challenge
-        }
-    }
-    reverse_proxy app:8080
-}
