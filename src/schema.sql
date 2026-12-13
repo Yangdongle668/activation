@@ -28,6 +28,9 @@ CREATE INDEX IF NOT EXISTS event_lookup ON events(track,seq);
 CREATE TABLE IF NOT EXISTS settings(id int PRIMARY KEY, monthly int NOT NULL, trial int NOT NULL, active boolean NOT NULL);
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS link_hosts text;
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS public_origin text;
+-- Repair public links saved by the previous direct-to-Caddy deployment.
+UPDATE settings SET public_origin=regexp_replace(public_origin, ':1763/?$', '')
+ WHERE public_origin ~ '^https://[a-zA-Z0-9.-]+:1763/?$';
 CREATE TABLE IF NOT EXISTS smtp_config(id int PRIMARY KEY CHECK(id=1), secret text NOT NULL);
 INSERT INTO settings(id,monthly,trial,active) VALUES (1,20,14,true) ON CONFLICT DO NOTHING;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS password_hash text;

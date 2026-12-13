@@ -40,11 +40,12 @@ test('independent cloud',async t=>{
  };
  const a=await login('one@example.test'),b=await login('two@example.test');
  const reserve=(u,key=id(),links=[],s=200)=>call('tracks/reserve',{sendKey:key,digest:'a'.repeat(64),links,pixel:true},u.token,s);
- const key=id(),hit=(url,ua='Mail Client')=>fetch(url.replace(env.PUBLIC_ORIGIN,base),{redirect:'manual',headers:{'user-agent':ua}});
+ const key=id(),hit=(url,ua='Mail Client')=>fetch(url.replace('https://cloud.test',base),{redirect:'manual',headers:{'user-agent':ua}});
  const feed=u=>call('events',{after:0},u.token);
  await t.test('last slot, cancellation, ownership and retry',async()=>{
    await admin('settings',{active:true,monthly:1,trial:14});
    const {trackId,pixelUrl}=await reserve(a,key);
+   assert.equal(new URL(pixelUrl).origin,'https://cloud.test');
    assert.equal((await reserve(a,key)).trackId,trackId);
    await reserve(a,id(),[],422);
    await call('tracks/confirm',{trackId},b.token,404);

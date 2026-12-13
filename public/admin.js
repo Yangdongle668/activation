@@ -24,7 +24,7 @@ async function load(){
  const overview=await req('overview');const {config,smtp}=overview;
  const site=$('site').elements,mail=$('smtp').elements;
  if(!$('site').dataset.dirty){
-  site.origin.value=config.public_origin||(location.protocol==='https:'?location.origin:'');
+  site.origin.value=config.public_origin||(location.protocol==='https:'?'https://'+location.hostname:'');
   site.links.value=config.link_hosts;
  }
  $('siteState').textContent=config.public_origin?'已配置':'待保存';

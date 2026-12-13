@@ -24,6 +24,8 @@ git clone https://github.com/Yangdongle668/activation.git && cd activation && ba
 
 ### 3. 在网页后台完成配置
 
+使用公网 HTTPS 域名，不加内部端口。旧配置中的 PUBLIC_SUFFIX 不再使用。升级时数据库里以 :1763 结尾的 HTTPS 根地址自动去掉该端口，原有域名及允许追踪的链接域名保留。升级不会改写已发出的邮件。请重新申请激活或重置邮件，并将客户端会员服务地址同步改为不带端口的 HTTPS 根地址。
+
 打开 https://mail.example.com/admin/ 登录。后台令牌和动态码独立于会员邮箱，未配置 SMTP 时仍可登录。
 
 #### 使用 Microsoft Authenticator

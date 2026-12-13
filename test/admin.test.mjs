@@ -64,10 +64,13 @@ test('admin setup without environment mail credentials',async t=>{
   await post('admin/smtpSave',{...smtp,host:'other.example.org',password:''},400);
   await post('admin/smtpSave',{...smtp,password:'incorrect'},502);
   await post('admin/smtpTest',{...smtp,password:''});
-  await post('admin/site',{reason:'qa',origin:'https://old.example.org',links:''});
+  await db.exec("UPDATE settings SET public_origin='https://mailcloud.zufek.cloud:1763/'");
+  await db.exec(sql);
+  assert.equal((await post('admin/overview',{})).config.public_origin,'https://mailcloud.zufek.cloud');
   await post('auth/register',{email});
   const link=sent.at(-1).code.url;
   assert.equal(link.includes(email),false);
+  assert.ok(link.startsWith('https://mailcloud.zufek.cloud/activate#'));
   const payload={token:new URL(link).hash.slice(1),password:'example test password'};
   await post('auth/activate',{...payload,token:payload.token+'xxx'},400);
   await post('auth/activate',payload);
@@ -101,7 +104,9 @@ test('admin setup without environment mail credentials',async t=>{
   const list=await post('admin/members',{q:email});
   assert.equal(list.items.length,1);
   const id=list.items[0].id,installation=randomUUID(),reason='QA';
+  await post('admin/site',{reason:'qa',origin:'https://mailcloud.zufek.cloud:1763',links:''});
   await post('auth/reset',{email});
+  assert.ok(sent.at(-1).code.url.startsWith('https://mailcloud.zufek.cloud/activate#'));
   const password='new password now';
   await post('auth/activate',{password,token:new URL(sent.at(-1).code.url).hash.slice(1)});
   assert.equal((await post('admin/detail',{id})).devices.length,0);

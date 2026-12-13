@@ -24,7 +24,9 @@ const trim=(s,n)=>typeof s==='string'?s.trim().slice(0,n):'';
 const devices=(c,id)=>rows(c,'SELECT id,name,seen FROM devices WHERE owner=$1 AND expires>$2 ORDER BY seen DESC,id',id,Date.now());
 const gate=(n,ms)=>rateLimit({limit:n,windowMs:ms,standardHeaders:true,legacyHeaders:false,message:{error:'RATE_LIMIT'}});
 export function createApp(db,env,mail,send=deliver){
- const fallback=env.PUBLIC_ORIGIN||(env.DOMAIN?'https://'+env.DOMAIN+(env.PUBLIC_SUFFIX||''):'');
+ // Docker's loopback port is never part of the 1Panel public HTTPS origin.
+ const publicOrigin=value=>String(value||'').trim().toLowerCase().replace(/\/$/,'').replace(/:1763$/,'');
+ const fallback=publicOrigin(env.PUBLIC_ORIGIN||(env.DOMAIN?'https://'+env.DOMAIN:''));
  if(!(/^[a-f0-9]{64}$/.test(env.APP_SECRET))||
  !/^[a-f0-9]{64}$/.test(env.ADMIN_TOKEN)||env.ADMIN_TOKEN===env.APP_SECRET||!/^[A-Z2-7]{32,}$/.test(env.ADMIN_TOTP))throw Error('Check origin and independent secrets');
  const totp=new TOTP({secret:env.ADMIN_TOTP,algorithm:'SHA1',digits:6,period:30});
@@ -347,7 +349,7 @@ export function createApp(db,env,mail,send=deliver){
          data.codes.push(code);
        }
      }else if(op==='site'){
-       const origin=trim(b.origin,300).toLowerCase().replace(/\/$/,'');
+       const origin=publicOrigin(trim(b.origin,300));
        let url;
        try{url=new URL(origin)}catch{fail(400,'SITE')}
        check(url.protocol==='https:'&&url.origin===origin&&domain.test(url.hostname),'SITE');

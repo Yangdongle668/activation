@@ -20,7 +20,6 @@ services:
     environment:
       DATABASE_URL: postgres://activation:${DB_PASSWORD:?}@db/activation
       DOMAIN: ${DOMAIN:-}
-      PUBLIC_SUFFIX: ${PUBLIC_SUFFIX:-}
       APP_SECRET: ${APP_SECRET:?}
       ADMIN_TOKEN: ${ADMIN_TOKEN:?}
       ADMIN_TOTP: ${ADMIN_TOTP:?}
