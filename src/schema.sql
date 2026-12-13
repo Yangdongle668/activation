@@ -1,0 +1,29 @@
+CREATE TABLE IF NOT EXISTS members(
+ id uuid PRIMARY KEY, email_hash text UNIQUE NOT NULL, email text NOT NULL, created bigint NOT NULL,
+ trial boolean DEFAULT false NOT NULL, plan text DEFAULT 'free' NOT NULL, expires bigint NOT NULL DEFAULT 0,
+ frozen boolean DEFAULT false NOT NULL);
+CREATE TABLE IF NOT EXISTS challenges(
+ email_hash text PRIMARY KEY, code_hash text NOT NULL, attempts int DEFAULT 0, created bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS devices(
+ id uuid PRIMARY KEY, owner uuid NOT NULL REFERENCES members ON DELETE CASCADE, installation text NOT NULL,
+ name text NOT NULL, seen bigint NOT NULL, expires bigint NOT NULL, credential text NOT NULL UNIQUE, UNIQUE(owner,installation));
+CREATE TABLE IF NOT EXISTS vouchers(
+ digest text PRIMARY KEY, suffix text NOT NULL, days int NOT NULL CHECK(days BETWEEN 1 AND 3660),
+ used_by uuid, expires bigint NOT NULL, revoked boolean NOT NULL DEFAULT false);
+CREATE TABLE IF NOT EXISTS grants(
+ id text PRIMARY KEY, owner uuid NOT NULL REFERENCES members ON DELETE CASCADE, kind text NOT NULL, days int NOT NULL, stamp bigint NOT NULL);
+CREATE TABLE IF NOT EXISTS audit(
+ seq bigserial PRIMARY KEY, action text NOT NULL, subject text NOT NULL, stamp bigint NOT NULL, reason text NOT NULL);
+CREATE TABLE IF NOT EXISTS tracks(
+ id uuid PRIMARY KEY, owner uuid NOT NULL REFERENCES members ON DELETE CASCADE, send_key uuid NOT NULL, digest text NOT NULL,
+ request_hash text NOT NULL, month text NOT NULL, premium boolean NOT NULL, created bigint NOT NULL, expires bigint NOT NULL,
+ pixel boolean NOT NULL, status text NOT NULL, links text NOT NULL, UNIQUE(owner,send_key));
+CREATE INDEX IF NOT EXISTS track_usage ON tracks(owner,month,status);
+CREATE INDEX IF NOT EXISTS track_retention ON tracks(created);
+CREATE TABLE IF NOT EXISTS events(
+ seq bigserial PRIMARY KEY, track uuid NOT NULL REFERENCES tracks ON DELETE CASCADE, kind text NOT NULL,
+ slot int NOT NULL, signal text NOT NULL, stamp bigint NOT NULL, bucket bigint NOT NULL, published boolean NOT NULL,
+ UNIQUE(track,kind,slot,signal,bucket));
+CREATE INDEX IF NOT EXISTS event_lookup ON events(track,seq);
+CREATE TABLE IF NOT EXISTS settings(id int PRIMARY KEY, monthly int NOT NULL, trial int NOT NULL, active boolean NOT NULL);
+INSERT INTO settings VALUES (1,20,14,true) ON CONFLICT DO NOTHING;

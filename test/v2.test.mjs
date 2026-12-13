@@ -1,0 +1,90 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
+import {randomUUID as id} from 'node:crypto';
+import {readFile} from 'node:fs/promises';
+import {TOTP} from 'otpauth';
+import {createApp} from '../src/service.mjs';
+
+test('independent cloud',async t=>{
+ const db=new PGlite();
+ await db.exec(await readFile(new URL('../src/schema.sql',import.meta.url),'utf8'));
+ const env={ADMIN_TOKEN:'a'.repeat(64),ADMIN_TOTP:'J'.repeat(32),APP_SECRET:'c'.repeat(64),LINK_HOSTS:'products.test',PUBLIC_ORIGIN:'https://cloud.test'};
+ let code;
+ const {app,prune}=createApp(db,env,async(_,c)=>{code=c});
+ const server=app.listen(0,'127.0.0.1');
+ await new Promise(r=>server.once('listening',r));
+ t.after(async()=>{server.close();await db.close()});
+ const base='http://127.0.0.1:'+server.address().port;
+ const call=async(path,b={},token='',status=200)=>{
+   const r=await fetch(base+'/v1/'+path,{method:'POST',body:JSON.stringify(b),headers:{'content-type':'application/json',authorization:'Bearer '+token,'x-otp':new TOTP({secret:env.ADMIN_TOTP}).generate()}});
+   const o=await r.json();assert.equal(r.status,status,path+' '+JSON.stringify(o));return o;
+ };
+ const admin=(p,b)=>call('admin/'+p,{reason:'test',...b},env.ADMIN_TOKEN);
+ const login=async(email)=>{
+   await call('auth/code',{email});
+   const b={code,email,installation:id(),name:'test'};
+   await call('auth/verify',{...b,code:code==='111111'?'222222':'111111'},'',401);
+   const user=await call('auth/verify',b);
+   await call('auth/verify',b,'',401);
+   return user;
+ };
+ const a=await login('one@example.test'),b=await login('two@example.test');
+ const reserve=(u,key=id(),links=[],s=200)=>call('tracks/reserve',{sendKey:key,digest:'a'.repeat(64),links,pixel:true},u.token,s);
+ const key=id(),hit=(url,ua='Mail Client')=>fetch(url.replace(env.PUBLIC_ORIGIN,base),{redirect:'manual',headers:{'user-agent':ua}});
+ const feed=u=>call('events',{after:0},u.token);
+ await t.test('last slot, cancellation, ownership and retry',async()=>{
+   await admin('settings',{active:true,monthly:1,trial:14});
+   const {trackId,pixelUrl}=await reserve(a,key);
+   assert.equal((await reserve(a,key)).trackId,trackId);
+   await reserve(a,id(),[],422);
+   await call('tracks/confirm',{trackId},b.token,404);
+   await hit(pixelUrl);
+   assert.equal((await feed(a)).events.length,0);
+   await call('tracks/cancel',{trackId},a.token);
+   assert.equal((await call('me',{},a.token)).used,0);
+   const results=await Promise.allSettled([reserve(a),reserve(a)]);
+   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
+   const v=results.find(r=>r.status==='fulfilled').value;
+   await hit(v.pixelUrl,'GoogleImageProxy');
+   for(let i=0;i<2;i++)await call('tracks/confirm',{trackId:v.trackId},a.token);
+   await hit(v.pixelUrl);await hit(v.pixelUrl);
+   assert.deepEqual((await feed(a)).events.map(e=>e.signal),['proxy','unconfirmed']);
+   assert.equal((await feed(b)).events.length,0);
+ });
+ await t.test('trial, redemption and entitlement enforcement',async()=>{
+   await reserve(b,id(),['https://products.test/'],403);
+   const started=await call('trial',{},a.token);
+   assert.equal(started.plan,'trial');
+   assert.equal((await call('trial',{},a.token)).expires,started.expires);
+   const [code]=(await admin('issue',{days:30,count:1})).codes;
+   const vip=await call('redeem',{code},a.token);
+   assert.equal(vip.plan,'vip');
+   assert.equal((await call('redeem',{code},a.token)).expires,vip.expires);
+   await call('redeem',{code},b.token,409);
+   await call('admin/overview',{},b.token,401);
+ });
+ await t.test('links, confirmation, stop and erase',async()=>{
+   for(const url of ['http://localhost','https://unauthorized.test','https://products.test/reset?key=0'])await reserve(a,id(),[url],400);
+   const {trackId,redirects,pixelUrl}=await reserve(a,id(),['https://products.test/list']);
+   await call('tracks/confirm',{trackId},a.token);
+   assert.equal((await hit(redirects[0])).headers.get('location'),'https://products.test/list');
+   assert.equal((await feed(a)).events.at(-1).kind,'click');
+   await call('tracks/stop',{trackId},a.token);
+   await hit(pixelUrl);
+   assert.equal((await feed(a)).events.filter(e=>e.track===trackId).length,1);
+   await call('tracks/delete',{trackId},a.token);
+   assert.equal((await hit(redirects[0])).status,302);
+   assert.equal((await feed(a)).events.filter(e=>e.track===trackId).length,0);
+ });
+ await t.test('expiry, unbinding and freeze',async()=>{
+   await db.query("UPDATE challenges SET created=0");
+   await db.query("UPDATE devices SET seen=1");
+   await db.query("UPDATE tracks SET expires=0");
+   await prune();assert.equal((await feed(a)).events.length,0);
+   const more=await login('one@example.test');
+   await call('unbind',{id:more.device},a.token);
+   await call('me',{},more.token,401);
+   await admin('freeze',{id:a.member});await call('me',{},a.token,401);
+ });
+});

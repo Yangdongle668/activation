@@ -1,0 +1,291 @@
+import express from 'express';
+import {rateLimit} from 'express-rate-limit';
+import helmet from 'helmet';
+import {TOTP} from 'otpauth';
+import {randomInt,randomUUID,randomBytes,createHmac,timingSafeEqual,createCipheriv,createDecipheriv} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+const day=86400000;
+const uid=()=>randomUUID();
+const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
+const month=()=>new Date().toISOString().slice(0,7);
+const rows=async(db,q,...p)=>(await db.query(q,p)).rows;
+const one=async(...args)=>(await rows(...args))[0];
+const fail=(status,error)=>{throw Object.assign(Error(error),{status,reason:error})};
+const check=(ok,code='INVALID')=>{if(!ok)fail(400,code)};
+const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
+const session=req=>(req.get('authorization')||'').match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+const caps=(m)=>Number(m.expires)>Date.now()?m.plan:'free';
+const limit=(m)=>caps(m)==='free'?1:3;
+const trim=(s,n)=>typeof s==='string'?s.trim().slice(0,n):'';
+const devices=(c,id)=>rows(c,'SELECT id,name,seen FROM devices WHERE owner=$1 AND expires>$2 ORDER BY seen DESC,id',id,Date.now());
+const gate=(n,ms)=>rateLimit({limit:n,windowMs:ms,standardHeaders:true,legacyHeaders:false,message:{error:'RATE_LIMIT'}});
+export function createApp(db,env,mail){
+ const origin=new URL(env.PUBLIC_ORIGIN).origin;
+ if(!origin.startsWith('https://')||origin!==env.PUBLIC_ORIGIN||!(/^[a-f0-9]{64}$/.test(env.APP_SECRET))||
+ !/^[a-f0-9]{64}$/.test(env.ADMIN_TOKEN)||env.ADMIN_TOKEN===env.APP_SECRET||!/^[A-Z2-7]{32,}$/.test(env.ADMIN_TOTP))throw Error('Check origin and independent secrets');
+ const totp=new TOTP({secret:env.ADMIN_TOTP});
+ const mac=s=>createHmac('sha256',env.APP_SECRET).update(s).digest('hex');
+ const key=Buffer.from(mac('vault'),'hex');
+ function seal(v){
+   const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
+   return Buffer.concat([iv,cipher.update(JSON.stringify(v)),cipher.final(),cipher.getAuthTag()]).toString('base64');
+ }
+ function open(s){
+   const b=Buffer.from(s,'base64'),d=createDecipheriv('aes-256-gcm',key,b.subarray(0,12));
+   d.setAuthTag(b.subarray(-16));return JSON.parse(Buffer.concat([d.update(b.subarray(12,-16)),d.final()]).toString());
+ }
+ const hosts=(env.LINK_HOSTS||'').toLowerCase().split(',').map(s=>s.trim()).filter(Boolean);
+ const app=express();
+ app.disable('x-powered-by');
+ if(env.ONE_PROXY==='1')app.set('trust proxy',1);
+ app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
+ app.use(express.json({limit:'48kb'}));
+ app.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next()});
+ app.get('/health',async(req,res)=>{await db.query('SELECT 1');res.json({service:'activation',version:2})});
+ app.use('/admin',express.static(fileURLToPath(new URL('../public',import.meta.url))));
+ app.use('/v1',gate(240,60000));
+ const emailOf=b=>{
+   const s=trim(b.email,255).toLowerCase();
+   check(/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}$/.test(s),'EMAIL');
+   return s;
+ };
+ app.post('/v1/auth/code',gate(8,600000),async(req,res)=>{
+   const email=emailOf(req.body),h=mac('email:'+email);
+   const code=String(randomInt(1000000)).padStart(6,'0'),now=Date.now();
+   const digest=mac('otp:'+h+code);
+   if(!await one(db,'INSERT INTO challenges VALUES($1,$2,0,$3) ON CONFLICT(email_hash) DO UPDATE SET code_hash=$2,attempts=0,created=$3 WHERE challenges.created<$4 RETURNING created',h,digest,now,now-60000))fail(429,'WAIT');
+   try{await mail(email,code)}catch{await rows(db,'DELETE FROM challenges WHERE email_hash=$1 AND code_hash=$2',h,digest);fail(502,'MAIL_FAILED')}
+   res.json({ok:true,wait:60});
+ });
+ async function grant(c,m,days,kind,id){
+   const ok=await one(c,'INSERT INTO grants VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING RETURNING id',id,m.id,kind,days,Date.now());
+   if(!ok)return;
+   await rows(c,'UPDATE members SET plan=$1,expires=GREATEST(expires,$2::bigint)+$3::bigint,trial=TRUE WHERE id=$4',kind==='trial'?'trial':'vip',Date.now(),days*day,m.id);
+ }
+ async function snapshot(c,m,device){
+   const cfg=await one(c,'SELECT * FROM settings WHERE id=1');
+   const count=await one(c,"SELECT count(*) AS used FROM tracks WHERE owner=$1 AND month=$2 AND status NOT IN ('cancelled','expired')",m.id,month());
+   const plan=caps(m);
+   return {member:m.id,email:open(m.email),salt:mac('salt:'+m.id),plan,expires:Number(m.expires),device,devices:await devices(c,m.id),
+     deviceLimit:limit(m),trialDays:m.trial?0:cfg.trial,used:Number(count.used),quota:plan==='free'?cfg.monthly:null,
+     links:plan!=='free'&&hosts.length>0,linkHosts:plan!=='free'?hosts:[],enabled:cfg.active,now:Date.now()};
+ }
+ app.post('/v1/auth/verify',gate(25,600000),async(req,res)=>{
+   const b=req.body,email=emailOf(b),h=mac('email:'+email);
+   check(uuid(b.installation)&&/^\d{6}$/.test(b.code));
+   const data=await db.transaction(async c=>{
+     const ticket=await one(c,'SELECT * FROM challenges WHERE email_hash=$1 FOR UPDATE',h);
+     if(!ticket||ticket.attempts>=5||Number(ticket.created)<Date.now()-300000)return null;
+     if(!eq(ticket.code_hash,mac('otp:'+h+b.code))){
+       await rows(c,'UPDATE challenges SET attempts=attempts+1 WHERE email_hash=$1',h);return null;
+     }
+     await rows(c,'INSERT INTO members(id,email_hash,email,created) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',uid(),h,seal(email),Date.now());
+     const m=await one(c,'SELECT * FROM members WHERE email_hash=$1 FOR UPDATE',h);
+     if(m.frozen)fail(403,'FROZEN');
+     const installation=mac('device:'+b.installation);
+     const existing=await one(c,'SELECT id FROM devices WHERE owner=$1 AND installation=$2',m.id,installation);
+     const list=await devices(c,m.id);
+     if(!list.some(d=>d.id===existing?.id)&&list.length>=limit(m)){
+       if(!list.some(d=>d.id===b.replace))return {replace:true,devices:list};
+       await rows(c,'DELETE FROM devices WHERE owner=$1 AND id=$2',m.id,b.replace);
+       if(list.length>limit(m))return {replace:true,devices:await devices(c,m.id)};
+     }
+     const token=randomBytes(32).toString('hex'),id=existing?.id||uid();
+     await rows(c,'DELETE FROM challenges WHERE email_hash=$1',h);
+     await rows(c,'INSERT INTO devices VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET seen=$5, expires=$6,credential=$7,name=$4',id,m.id,installation,trim(b.name,40)||'邮笺',Date.now(),Date.now()+30*day,mac(token));
+     return {token,...await snapshot(c,m,id)};
+   });
+   if(!data)fail(401,'OTP_INVALID');
+   res.json(data);
+ });
+ const member=(path,fn)=>app.post('/v1/'+path,async(req,res)=>{
+   const token=session(req);
+   if(!token)fail(401,'SESSION');
+   const result=await db.transaction(async c=>{
+     const m=await one(c,'SELECT m.*,d.id AS device FROM members m JOIN devices d ON d.owner=m.id WHERE d.credential=$1 AND d.expires>$2 FOR UPDATE OF m',mac(token),Date.now());
+     if(!m||m.frozen)fail(401,'SESSION');
+     const list=await devices(c,m.id);
+     if(!list.slice(0,limit(m)).some(x=>x.id===m.device))fail(401,'SESSION');
+     const updated=await one(c,'UPDATE devices SET seen=$1 WHERE id=$2 AND credential=$3 RETURNING id',Date.now(),m.device,mac(token));
+     if(!updated)fail(401,'SESSION');
+     return await fn(c,m,req.body||{})??await snapshot(c,await one(c,'SELECT * FROM members WHERE id=$1',m.id),m.device);
+   });
+   res.json(result);
+ });
+ member('me',async()=>{});
+ member('logout',async(c,m)=>{await rows(c,'DELETE FROM devices WHERE id=$1',m.device);return {ok:true}});
+ member('unbind',async(c,m,b)=>{
+   check(uuid(b.id)&&b.id!==m.device);
+   await rows(c,'DELETE FROM devices WHERE id=$1 AND owner=$2',b.id,m.id);
+ });
+ member('trial',async(c,m)=>{
+   const cfg=await one(c,'SELECT trial FROM settings');
+   if(!m.trial&&cfg.trial)await grant(c,m,cfg.trial,'trial','trial:'+m.id);
+ });
+ member('redeem',async(c,m,b)=>{
+   const h=mac('voucher:'+trim(b.code,100).toUpperCase());
+   const v=await one(c,'SELECT * FROM vouchers WHERE digest=$1 FOR UPDATE',h);
+   if(v?.used_by===m.id)return;
+   if(!v||v.used_by||v.revoked||Number(v.expires)<=Date.now())fail(409,'INVALID_CODE');
+   await rows(c,'UPDATE vouchers SET used_by=$1 WHERE digest=$2',m.id,h);
+   await grant(c,m,v.days,'voucher',h);
+ });
+ function publicUrl(id,slot){
+   const route=slot===-1?'o':'l';
+   return origin+'/'+route+'/'+id+'/'+slot+'/'+mac('track:'+id+':'+slot)+(slot===-1?'.gif':'');
+ }
+ function safeLink(s){
+   if(typeof s!=='string'||s.length>1024||/[%?#@\\]|(?:token|reset|unsubscribe|login|auth|password|sign[-_]?in)/i.test(s))return false;
+   try{
+     const u=new URL(s);
+     return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&u.origin!==origin&&hosts.includes(u.hostname)&&!u.hostname.match(/^[\d.]+$|:/);
+   }catch{return false}
+ }
+ member('tracks/reserve',async(c,m,b)=>{
+   check(uuid(b.sendKey)&&/^[a-f0-9]{64}$/.test(b.digest)&&Array.isArray(b.links)&&b.links.length<=20&&b.links.every(safeLink),'INVALID_LINK');
+   check(typeof b.pixel==='boolean'&&(b.pixel||b.links.length));
+   const hash=mac(JSON.stringify([b.digest,b.pixel,b.links]));
+   const existing=await one(c,'SELECT * FROM tracks WHERE owner=$1 AND send_key=$2',m.id,b.sendKey);
+   const id=existing?.id||uid();
+   if(existing){
+     if(existing.request_hash!==hash||existing.status!=='reserved')fail(409,'STATE');
+   }else{
+     const info=await snapshot(c,m,m.device);
+     if(!info.enabled)fail(503,'PAUSED');
+     if(b.links.length&&!info.links)fail(403,'VIP_REQUIRED');
+     if(info.quota!==null&&info.used>=info.quota)fail(422,'QUOTA');
+     const premium=info.plan!=='free',now=Date.now();
+     await rows(c,"INSERT INTO tracks VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'reserved',$11)",id,m.id,b.sendKey,b.digest,hash,month(),premium,now,now+day*(premium?365:7),b.pixel,seal(b.links));
+   }
+   return {trackId:id,pixelUrl:b.pixel?publicUrl(id,-1):'',redirects:b.links.map((_,i)=>publicUrl(id,i))};
+ });
+ async function find(c,m,b){
+   check(uuid(b.trackId));
+   const t=await one(c,'SELECT * FROM tracks WHERE id=$1 AND owner=$2 FOR UPDATE',b.trackId,m.id);
+   if(!t)fail(404,'NOT_FOUND');
+   return t;
+ }
+ member('tracks/confirm',async(c,m,b)=>{
+   const t=await find(c,m,b);
+   if(t.status==='active')return {ok:true};
+   if(t.status==='expired'){
+     if(Number(t.expires)<=Date.now())return {expired:true};
+     const used=await one(c,"SELECT count(*) AS n FROM tracks WHERE owner=$1 AND month=$2 AND status NOT IN ('cancelled','expired')",m.id,t.month);
+     if(!t.premium&&Number(used.n)>=(await one(c,'SELECT monthly FROM settings')).monthly)return {expired:true};
+   }else if(t.status!=='reserved')return {expired:true};
+   await rows(c,"UPDATE tracks SET status='active' WHERE id=$1",t.id);
+   await rows(c,"UPDATE events SET published=true,seq=nextval('events_seq_seq') WHERE track=$1 AND NOT published",t.id);
+   return {ok:true};
+ });
+ member('tracks/cancel',async(c,m,b)=>{
+   const t=await find(c,m,b);
+   if(t.status==='reserved'){
+     await rows(c,"UPDATE tracks SET status='cancelled',links=$2 WHERE id=$1",t.id,seal([]));
+     await rows(c,'DELETE FROM events WHERE track=$1',t.id);
+   }
+   return {ok:true};
+ });
+ for(const op of ['stop','delete'])member('tracks/'+op,async(c,m,b)=>{
+   const t=await find(c,m,b);
+   if(t.status==='active')await rows(c,"UPDATE tracks SET status='stopped' WHERE id=$1",t.id);
+   if(op==='delete')await rows(c,'DELETE FROM events WHERE track=$1',t.id);
+   return {ok:true};
+ });
+ member('tracks/list',async(c,m,b)=>{
+   const list=await rows(c,"SELECT id,digest,status,created,expires FROM tracks WHERE owner=$1 AND status IN ('active','stopped') AND expires>$2 ORDER BY created DESC,id LIMIT 100 OFFSET $3",m.id,Date.now(),Math.max(0,Number(b.offset)||0));return {list};
+ });
+ member('events',async(c,m,b)=>{
+   check(Number.isSafeInteger(b.after)&&b.after>=0);
+   const events=await rows(c,"SELECT e.seq,t.send_key AS id,t.digest,t.id AS track,e.kind,e.slot,e.stamp,e.signal FROM events e JOIN tracks t ON e.track=t.id WHERE t.owner=$1 AND t.expires>$2 AND e.published AND e.seq>$3 ORDER BY e.seq LIMIT 500",m.id,Date.now(),b.after);
+   return {events:events.map(e=>({...e,seq:Number(e.seq),stamp:Number(e.stamp)}))};
+ });
+ function classify(req){
+   const ua=req.get('user-agent')||'';
+   if(/prefetch|prerender/i.test(req.get('purpose')||req.get('sec-purpose')||'')||/Apple ?Mail|Mail\/[\d.]+ CFNetwork|Outlook.*Preview/i.test(ua))return 'prefetch';
+   if(/imageproxy|mailproxy|mailprivacy/i.test(ua))return 'proxy';
+   if(!ua||/bot|scanner|safe.?links|crawler|spider|curl|wget|headless|mimecast|proofpoint|barracuda/i.test(ua))return 'scanner';
+   return 'unconfirmed';
+ }
+ const collect=async(req,res)=>{
+   const pixel=req.path.startsWith('/o/');
+   const {id,s,token}=req.params;
+   const slot=Number(s);
+   let target='';
+   try{
+     if(!uuid(id)||!(pixel?s==='-1':/^(?:[0-9]|1[0-9])$/.test(s))||!eq(req.path,publicUrl(id,slot).slice(origin.length)))return;
+     const row=await one(db,'SELECT owner,links,created,status FROM tracks WHERE id=$1',id);
+     if(!row||Date.now()-Number(row.created)>=365*day||row.status==='cancelled')return;
+     if(!pixel)target=open(row.links)[slot]||'';
+     if(req.method!=='GET'||(!pixel&&!target))return;
+     await db.transaction(async c=>{
+       const m=await one(c,'SELECT frozen FROM members WHERE id=$1 FOR UPDATE',row.owner);
+       const t=await one(c,'SELECT * FROM tracks WHERE id=$1 FOR UPDATE',id);
+       if(!t||!m||m.frozen||!['active','reserved'].includes(t.status)||Number(t.expires)<=Date.now()||pixel&&!t.pixel)return;
+       const signal=classify(req),stamp=Date.now();
+       if(!t.premium&&await one(c,'SELECT 1 FROM events WHERE track=$1 AND signal=$2',id,signal))return;
+       await rows(c,'INSERT INTO events(track,kind,slot,signal,stamp,bucket,published) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',id,pixel?'open':'click',slot,signal,stamp,Math.floor(stamp/300000),t.status==='active');
+     });
+   }catch{console.error('collector: database unavailable')}
+   finally{
+     if(pixel)res.status(200).type('image/gif').end(gif);
+     else if(target)res.redirect(302,target);
+     else res.status(410).send('链接已失效');
+   }
+ };
+ app.get(['/o/:id/:s/:token','/l/:id/:s/:token'],gate(600,60000),collect);
+ app.post('/v1/admin/:op',gate(40,60000),async(req,res)=>{
+   if(!eq(session(req),env.ADMIN_TOKEN)||totp.validate({token:req.get('x-otp')||'',window:1})===null)fail(401,'ADMIN');
+   const op=req.params.op,b=req.body||{},reason=trim(b.reason,100);
+   const result=await db.transaction(async c=>{
+     if(op==='overview'){
+       const list=await rows(c,'SELECT id,email,plan,expires,frozen,created FROM members ORDER BY created DESC LIMIT 100 OFFSET $1',Math.max(0,Number(b.offset)||0));
+       return {members:list.map(m=>({...m,email:open(m.email).replace(/^(.).*@/,'$1***@'),plan:caps(m)})),config:await one(c,'SELECT * FROM settings'),
+         stats:await one(c,"SELECT (SELECT count(*) FROM members) AS members,(SELECT count(*) FROM tracks WHERE status='active') AS tracks,(SELECT count(*) FROM events WHERE published) AS events"),
+         audit:await rows(c,'SELECT * FROM audit ORDER BY seq DESC LIMIT 40')};
+     }
+     check(reason.length>=2);
+     const days=b.days,valid=Number.isInteger(days)&&days>0&&days<=3660;
+     let data={ok:true};
+     if(op==='issue'){
+       check(valid&&Number.isInteger(b.count)&&b.count>=1&&b.count<=100);
+       data.codes=[];
+       for(let i=0;i<b.count;i++){
+         const code=randomBytes(16).toString('hex').toUpperCase();
+         await rows(c,'INSERT INTO vouchers(digest,suffix,days,expires) VALUES($1,$2,$3,$4)',mac('voucher:'+code),code.slice(-6),days,Date.now()+90*day);
+         data.codes.push(code);
+       }
+     }else if(op==='settings'){
+       check(Number.isInteger(b.monthly)&&b.monthly>=0&&b.monthly<=10000&&Number.isInteger(b.trial)&&b.trial>=0&&b.trial<=90&&typeof b.active==='boolean');
+       await rows(c,'UPDATE settings SET monthly=$1,trial=$2,active=$3',b.monthly,b.trial,b.active);
+     }else if(op==='revoke'){
+       if(!await one(c,'UPDATE vouchers SET revoked=true WHERE digest=$1 AND used_by IS NULL RETURNING suffix',mac('voucher:'+trim(b.code,100).toUpperCase())))fail(404,'CODE');
+     }else{
+       check(uuid(b.id));
+       const m=await one(c,'SELECT * FROM members WHERE id=$1 FOR UPDATE',b.id);
+       if(!m)fail(404,'NOT_FOUND');
+       if(op==='grant'){check(valid&&uuid(b.requestId));await grant(c,m,days,'manual','manual:'+m.id+':'+b.requestId)}
+       else if(['freeze','restore'].includes(op)){
+         await rows(c,'UPDATE members SET frozen=$1 WHERE id=$2',op==='freeze',b.id);
+         if(op==='freeze')await rows(c,'DELETE FROM devices WHERE owner=$1',b.id);
+       }else fail(404,'NO_OP');
+     }
+     await rows(c,'INSERT INTO audit(action,subject,stamp,reason) VALUES($1,$2,$3,$4)',op,b.id||String(b.count||''),Date.now(),reason);
+     return data;
+   });
+   res.json(result);
+ });
+ app.use((err,req,res,next)=>{
+   if(!err.reason&&!err.status)console.error('activation request failed',err.code||err.name);
+   res.status(err.status||500).json({error:err.reason||'SERVER'});
+ });
+ async function prune(){
+   await rows(db,'DELETE FROM challenges WHERE created<$1',Date.now()-300000);
+   await rows(db,'DELETE FROM devices WHERE expires<$1',Date.now());
+   await rows(db,"UPDATE tracks SET status='expired' WHERE status='reserved' AND created<$1",Date.now()-day);
+   await rows(db,'DELETE FROM events USING tracks WHERE track=tracks.id AND tracks.expires<$1',Date.now());
+   await rows(db,'DELETE FROM tracks WHERE created<$1',Date.now()-365*day);
+   await rows(db,'DELETE FROM audit WHERE stamp<$1',Date.now()-180*day);
+ }
+ return {app,prune};
+}
