@@ -24,7 +24,13 @@ test('independent cloud',async t=>{
  };
  await call('admin/login',{token:env.ADMIN_TOKEN,otp:new TOTP({secret:env.ADMIN_TOTP}).generate()});
  const admin=(p,b)=>call('admin/'+p,{reason:'test',...b},env.ADMIN_TOKEN);
+ const registered=new Set();
  const login=async(email)=>{
+   if(!registered.has(email)){
+    await call('auth/register',{email});
+    await call('auth/activate',{token:new URL(code.url).hash.slice(1),password:'example password'});
+    registered.add(email);
+   }
    await call('auth/code',{email});
    const b={code,email,installation:id(),name:'test'};
    await call('auth/verify',{...b,code:code==='111111'?'222222':'111111'},'',401);

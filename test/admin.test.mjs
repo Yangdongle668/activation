@@ -46,7 +46,7 @@ test('admin setup without environment mail credentials',async t=>{
  const email='member@example.org',smtp={host:'smtp.example.org',port:465,secure:true,user:'qa',password:'test-private-credential',from:'qa@example.org',to:email};
  await t.test('unconfigured service and rejected settings',async()=>{
   assert.equal((await post('admin/overview',{})).smtp,null);
-  await post('auth/code',{email},503);
+  await post('auth/register',{email},503);
   await post('admin/smtpSave',smtp,401,'');
   await post('admin/smtpSave',{...smtp,secure:false},400);
   await post('admin/site',{reason:'qa',origin:'http://cloud.test',links:''},400);
@@ -64,6 +64,14 @@ test('admin setup without environment mail credentials',async t=>{
   await post('admin/smtpSave',{...smtp,host:'other.example.org',password:''},400);
   await post('admin/smtpSave',{...smtp,password:'incorrect'},502);
   await post('admin/smtpTest',{...smtp,password:''});
+  await post('admin/site',{reason:'qa',origin:'https://old.example.org',links:''});
+  await post('auth/register',{email});
+  const link=sent.at(-1).code.url;
+  assert.equal(link.includes(email),false);
+  const payload={token:new URL(link).hash.slice(1),password:'example test password'};
+  await post('auth/activate',{...payload,token:payload.token+'xxx'},400);
+  await post('auth/activate',payload);
+  await post('auth/activate',payload,400);
   await post('auth/code',{email});
   assert.equal(sent.at(-1).config.password,smtp.password);
   assert.match(sent.at(-1).code,/^\d{6}$/);
@@ -71,11 +79,43 @@ test('admin setup without environment mail credentials',async t=>{
  await t.test('live changes to public HTTPS origin without trusting request headers',async()=>{
   const user=await post('auth/verify',{email,code:sent.at(-1).code,installation:randomUUID()});
   const b={sendKey:randomUUID(),digest:'a'.repeat(64),pixel:true,links:[]};
+  await db.exec('UPDATE settings SET public_origin=NULL');
   await post('tracks/reserve',b,503,user.token);
   await post('admin/site',{reason:'qa',origin:'https://cloud.example.org/',links:'shop.example.org'});
   const r=await post('tracks/reserve',b,200,user.token);
   assert.equal(new URL(r.pixelUrl).origin,'https://cloud.example.org');
   await post('admin/smtpSave',{...smtp,secure:false,port:587});
   assert.equal((await post('admin/overview',{})).smtp.port,587);
+ });
+ await t.test('pending activation, reset, member search, grant, note, devices, audit and plan expiry',async()=>{
+  await post('auth/register',{email:'new@example.org'});
+  const pending=(await post('admin/members',{filter:'pending'})).items;
+  assert.equal(pending.length,1);
+  await post('admin/resend',{ref:pending[0].ref,reason:'qa'},429);
+  await db.exec("UPDATE activation_links SET created=0");
+  await post('admin/resend',{ref:pending[0].ref,reason:'qa'});
+  assert.equal((await post('admin/members',{filter:'recent'})).items.length,1);
+  const link=sent.at(-1).code.url;
+  await db.exec("UPDATE activation_links SET expires=0");
+  await post('auth/activate',{token:new URL(link).hash.slice(1),password:'valid password'},400);
+  const list=await post('admin/members',{q:email});
+  assert.equal(list.items.length,1);
+  const id=list.items[0].id,installation=randomUUID(),reason='QA';
+  await post('auth/reset',{email});
+  const password='new password now';
+  await post('auth/activate',{password,token:new URL(sent.at(-1).code.url).hash.slice(1)});
+  assert.equal((await post('admin/detail',{id})).devices.length,0);
+  await post('auth/login',{email,password:'example test password',installation},401);
+  const user=await post('auth/login',{email,password,installation});
+  await post('admin/grant',{id,reason,days:3,requestId:randomUUID()});
+  assert.equal((await post('admin/members',{filter:'soon'})).items.length,1);
+  await post('admin/note',{id,note:'QA note',reason});
+  assert.equal((await post('admin/detail',{id})).note,'QA note');
+  await post('admin/unbind',{id,reason,device:user.device});
+  await post('me',{},401,user.token);
+  await post('admin/endPlan',{id,reason});
+  assert.equal((await post('admin/members',{filter:'expired'})).items[0].plan,'free');
+  assert.ok((await post('admin/audit',{q:id})).items.length>=4);
+  assert.equal((await post('admin/vouchers',{})).items.length,0);
  });
 });

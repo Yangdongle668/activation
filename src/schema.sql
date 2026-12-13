@@ -30,3 +30,11 @@ ALTER TABLE settings ADD COLUMN IF NOT EXISTS link_hosts text;
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS public_origin text;
 CREATE TABLE IF NOT EXISTS smtp_config(id int PRIMARY KEY CHECK(id=1), secret text NOT NULL);
 INSERT INTO settings(id,monthly,trial,active) VALUES (1,20,14,true) ON CONFLICT DO NOTHING;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS password_hash text;
+ALTER TABLE members ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS activation_links(
+ email_hash text PRIMARY KEY, email text NOT NULL, kind text NOT NULL, digest text UNIQUE NOT NULL,
+ created bigint NOT NULL, expires bigint NOT NULL);
+CREATE INDEX IF NOT EXISTS activation_expiry ON activation_links(expires);
+CREATE INDEX IF NOT EXISTS member_registration ON members(created DESC);
+CREATE INDEX IF NOT EXISTS grants_owner ON grants(owner,stamp DESC);

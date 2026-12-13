@@ -1,4 +1,6 @@
 import {domain,legacy,deliver} from './smtp.mjs';
+import {operations} from './operations.mjs';
+import {registration} from './registration.mjs';
 import express from 'express';
 import {rateLimit} from 'express-rate-limit';
 import helmet from 'helmet';
@@ -73,8 +75,15 @@ export function createApp(db,env,mail,send=deliver){
    check(/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,63}$/.test(s),'EMAIL');
    return s;
  };
+ app.post('/v1/auth/plans',async(req,res)=>{
+   const cfg=await one(db,'SELECT * FROM settings WHERE id=1');
+   res.json({monthly:cfg.monthly,trial:cfg.trial,links:hostList(cfg).length>0,enabled:cfg.active&&!!(cfg.public_origin||fallback)});
+ });
+ app.get('/activate',(req,res)=>res.sendFile(fileURLToPath(new URL('../public/activate.html',import.meta.url))));
+ const {verifyPassword,issue}=registration(app,{db,gate,seal,open,mac,one,rows,check,fail,emailOf,fallback,smtpConfig,mail,send,eq});
  app.post('/v1/auth/code',gate(8,600000),async(req,res)=>{
    const email=emailOf(req.body),h=mac('email:'+email);
+   if(!await one(db,'SELECT 1 FROM members WHERE email_hash=$1 AND NOT frozen',h))return res.json({ok:true,wait:60});
    const config=mail?null:await smtpConfig(db);
    if(!mail&&!config)fail(503,'MAIL_FAILED');
    const code=String(randomInt(1000000)).padStart(6,'0'),now=Date.now();
@@ -97,17 +106,21 @@ export function createApp(db,env,mail,send=deliver){
      deviceLimit:limit(m),trialDays:m.trial?0:cfg.trial,used:Number(count.used),quota:plan==='free'?cfg.monthly:null,
      links:plan!=='free'&&hosts.length>0,linkHosts:plan!=='free'?hosts:[],enabled:cfg.active&&!!(cfg.public_origin||fallback),now:Date.now()};
  }
- app.post('/v1/auth/verify',gate(25,600000),async(req,res)=>{
+ app.post(['/v1/auth/verify','/v1/auth/login'],gate(20,600000),async(req,res)=>{
    const b=req.body,email=emailOf(b),h=mac('email:'+email);
-   check(uuid(b.installation)&&/^\d{6}$/.test(b.code));
+   const passwordLogin=req.path.endsWith('/login');
+   check(uuid(b.installation)&&(passwordLogin||/^\d{6}$/.test(b.code)));
+   const proof=passwordLogin?await verifyPassword(h,b.password):null;
    const data=await db.transaction(async c=>{
+     if(!passwordLogin){
      const ticket=await one(c,'SELECT * FROM challenges WHERE email_hash=$1 FOR UPDATE',h);
      if(!ticket||ticket.attempts>=5||Number(ticket.created)<Date.now()-300000)return null;
      if(!eq(ticket.code_hash,mac('otp:'+h+b.code))){
        await rows(c,'UPDATE challenges SET attempts=attempts+1 WHERE email_hash=$1',h);return null;
      }
-     await rows(c,'INSERT INTO members(id,email_hash,email,created) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',uid(),h,seal(email),Date.now());
+     }
      const m=await one(c,'SELECT * FROM members WHERE email_hash=$1 FOR UPDATE',h);
+     if(!m||passwordLogin&&m.password_hash!==proof)fail(401,'LOGIN');
      if(m.frozen)fail(403,'FROZEN');
      const installation=mac('device:'+b.installation);
      const existing=await one(c,'SELECT id FROM devices WHERE owner=$1 AND installation=$2',m.id,installation);
@@ -263,6 +276,7 @@ export function createApp(db,env,mail,send=deliver){
    }
  };
  app.get(['/o/:id/:s/:token','/l/:id/:s/:token'],gate(600,60000),collect);
+ const readOps=operations({one,rows,caps,devices,limit,mac,open,month,day,check,uuid});
  const admins=new Map(),lifetime=30*60000;
  const adminCookie='__Host-youjian-admin';
  const cookieOptions={secure:true,httpOnly:true,sameSite:'strict',path:'/'};
@@ -292,7 +306,7 @@ export function createApp(db,env,mail,send=deliver){
    res.cookie(adminCookie,value,{...cookieOptions,maxAge:lifetime});
    res.json({ok:true,lifetime});
  });
- app.post('/v1/admin/:op',gate(40,60000),async(req,res)=>{
+ app.post('/v1/admin/:op',gate(120,60000),async(req,res)=>{
    if(!req.is('application/json'))fail(415,'JSON');
    const key=cookieKey(req);
    if(req.params.op==='logout'){
@@ -302,16 +316,24 @@ export function createApp(db,env,mail,send=deliver){
    }
    if((admins.get(key)||0)<=Date.now())fail(401,'ADMIN_SESSION');
    const op=req.params.op,b=req.body||{},reason=trim(b.reason,100);
+   if(op==='resend'||op==='cancelInvite'){
+     check(reason.length>=2&&/^[a-f0-9]{64}$/.test(b.ref));
+     const pending=await one(db,"SELECT email FROM activation_links WHERE digest=$1 AND kind='register' AND expires>$2",b.ref,Date.now());
+     check(pending);
+     if(op==='resend')await issue(open(pending.email),'register');
+     else await rows(db,'DELETE FROM activation_links WHERE digest=$1',b.ref);
+     await rows(db,'INSERT INTO audit(action,subject,stamp,reason) VALUES($1,$2,$3,$4)',op,b.ref.slice(-8),Date.now(),reason);
+     return res.json({ok:true});
+   }
    if(op==='smtpTest'||op==='smtpSave')return res.json(await smtpAdmin(op,b));
    const result=await db.transaction(async c=>{
+     if(['members','detail','vouchers','audit'].includes(op))return readOps(c,op,b);
      if(op==='overview'){
        const cfg=await one(c,'SELECT * FROM settings');
        const smtp=await smtpConfig(c);
        if(smtp)delete smtp.password;
-       const list=await rows(c,'SELECT id,email,plan,expires,frozen,created FROM members ORDER BY created DESC LIMIT 100 OFFSET $1',Math.max(0,Number(b.offset)||0));
-       return {members:list.map(m=>({...m,email:open(m.email).replace(/^(.).*@/,'$1***@'),plan:caps(m)})),config:{...cfg,public_origin:cfg.public_origin||fallback,link_hosts:hostList(cfg).join(',')},smtp,
-         stats:await one(c,"SELECT (SELECT count(*) FROM members) AS members,(SELECT count(*) FROM tracks WHERE status='active') AS tracks,(SELECT count(*) FROM events WHERE published) AS events"),
-         audit:await rows(c,'SELECT * FROM audit ORDER BY seq DESC LIMIT 40')};
+       return {...await readOps(c,'metrics',b),config:{...cfg,public_origin:cfg.public_origin||fallback,link_hosts:hostList(cfg).join(',')},smtp,
+         audit:await rows(c,'SELECT * FROM audit ORDER BY seq DESC LIMIT 5')};
      }
      check(reason.length>=2);
      const days=b.days,valid=Number.isInteger(days)&&days>0&&days<=3660;
@@ -343,7 +365,18 @@ export function createApp(db,env,mail,send=deliver){
        const m=await one(c,'SELECT * FROM members WHERE id=$1 FOR UPDATE',b.id);
        if(!m)fail(404,'NOT_FOUND');
        if(op==='grant'){check(valid&&uuid(b.requestId));await grant(c,m,days,'manual','manual:'+m.id+':'+b.requestId)}
-       else if(['freeze','restore'].includes(op)){
+       else if(op==='note'){
+         check(typeof b.note==='string'&&b.note.length<=1000);
+         await rows(c,'UPDATE members SET note=$2 WHERE id=$1',m.id,b.note.trim());
+       }else if(op==='unbind'){
+         check(uuid(b.device));
+         check(await one(c,'DELETE FROM devices WHERE owner=$1 AND id=$2 RETURNING id',m.id,b.device));
+       }else if(op==='signout'){
+         await rows(c,'DELETE FROM devices WHERE owner=$1',m.id);
+       }else if(op==='endPlan'){
+         check(Number(m.expires)>Date.now());
+         await rows(c,"UPDATE members SET expires=$2,plan='free' WHERE id=$1",m.id,Date.now());
+       }else if(['freeze','restore'].includes(op)){
          await rows(c,'UPDATE members SET frozen=$1 WHERE id=$2',op==='freeze',b.id);
          if(op==='freeze')await rows(c,'DELETE FROM devices WHERE owner=$1',b.id);
        }else fail(404,'NO_OP');
@@ -358,6 +391,7 @@ export function createApp(db,env,mail,send=deliver){
    res.status(err.status||500).json({error:err.reason||'SERVER'});
  });
  async function prune(){
+   await rows(db,'DELETE FROM activation_links WHERE expires<$1',Date.now());
    await rows(db,'DELETE FROM challenges WHERE created<$1',Date.now()-300000);
    await rows(db,'DELETE FROM devices WHERE expires<$1',Date.now());
    await rows(db,"UPDATE tracks SET status='expired' WHERE status='reserved' AND created<$1",Date.now()-day);
