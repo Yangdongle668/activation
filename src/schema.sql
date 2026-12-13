@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS events(
  seq bigserial PRIMARY KEY, track uuid NOT NULL REFERENCES tracks ON DELETE CASCADE, kind text NOT NULL,
  slot int NOT NULL, signal text NOT NULL, stamp bigint NOT NULL, bucket bigint NOT NULL, published boolean NOT NULL,
  UNIQUE(track,kind,slot,signal,bucket));
+ALTER TABLE events ADD COLUMN IF NOT EXISTS source_detail text;
+ALTER TABLE events ADD COLUMN IF NOT EXISTS source_key text NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS event_source_bucket ON events(track,kind,slot,signal,bucket,source_key);
+ALTER TABLE events DROP CONSTRAINT IF EXISTS events_track_kind_slot_signal_bucket_key;
 CREATE INDEX IF NOT EXISTS event_lookup ON events(track,seq);
 CREATE TABLE IF NOT EXISTS settings(id int PRIMARY KEY, monthly int NOT NULL, trial int NOT NULL, active boolean NOT NULL);
 ALTER TABLE settings ADD COLUMN IF NOT EXISTS link_hosts text;

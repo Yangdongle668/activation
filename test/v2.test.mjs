@@ -9,7 +9,7 @@ import {createApp} from '../src/service.mjs';
 test('independent cloud',async t=>{
  const db=new PGlite();
  await db.exec(await readFile(new URL('../src/schema.sql',import.meta.url),'utf8'));
- const env={ADMIN_TOKEN:'a'.repeat(64),ADMIN_TOTP:'J'.repeat(32),APP_SECRET:'c'.repeat(64),LINK_HOSTS:'products.test',PUBLIC_ORIGIN:'https://cloud.test:1763'};
+ const env={ONE_PROXY:'1',ADMIN_TOKEN:'a'.repeat(64),ADMIN_TOTP:'J'.repeat(32),APP_SECRET:'c'.repeat(64),LINK_HOSTS:'products.test',PUBLIC_ORIGIN:'https://cloud.test:1763'};
  let code;
  const {app,prune}=createApp(db,env,async(_,c)=>{code=c});
  const server=app.listen(0,'127.0.0.1');
@@ -73,6 +73,25 @@ test('independent cloud',async t=>{
    assert.equal((await call('redeem',{code},a.token)).expires,vip.expires);
    await call('redeem',{code},b.token,409);
    await call('admin/overview',{},b.token,401);
+ });
+ await t.test('encrypted source, one proxy hop, IPv6 and same-bucket device separation',async()=>{
+   const {trackId,pixelUrl}=await reserve(a);
+   await call('tracks/confirm',{trackId},a.token);
+   const fire=(ip,ua)=>fetch(pixelUrl.replace('https://cloud.test',base),{headers:{'x-forwarded-for':'192.0.2.111, '+ip,'user-agent':ua}});
+   for(let n=0;n<2;n++)await fire('203.0.113.21','Thunderbird/128.0 Windows');
+   await fire('203.0.113.21','Outlook/16.0 Windows');
+   await fire('2001:db8::2','Outlook/16.0 Windows');
+   await fire('::ffff:203.0.113.52','GoogleImageProxy');
+   const events=(await feed(a)).events.filter(e=>e.track===trackId);
+   assert.deepEqual(events.map(e=>[e.ip,e.client]),[
+     ['203.0.113.21','Thunderbird · Windows'],['203.0.113.21','Microsoft Outlook · Windows'],
+     ['2001:db8::2','Microsoft Outlook · Windows'],['203.0.113.52','Google 图片代理']]);
+   assert.ok(events.every(e=>Number.isSafeInteger(e.stamp)&&!e.source_detail&&!e.source_key));
+   assert.equal((await feed(b)).events.length,0);
+   const saved=await db.query('SELECT * FROM events WHERE track=$1',[trackId]);
+   assert.doesNotMatch(JSON.stringify(saved.rows),/203\.0\.113|2001:db8|Thunderbird|Outlook|GoogleImageProxy/);
+   await call('tracks/delete',{trackId},a.token);
+   assert.equal((await db.query('SELECT * FROM events WHERE track=$1',[trackId])).rows.length,0);
  });
  await t.test('links, confirmation, stop and erase',async()=>{
    for(const url of ['http://localhost','https://unauthorized.test','https://products.test/reset?key=0'])await reserve(a,id(),[url],400);

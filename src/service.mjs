@@ -1,12 +1,27 @@
 import {domain,legacy,deliver} from './smtp.mjs';
 import {operations} from './operations.mjs';
 import {registration} from './registration.mjs';
+import {isIP} from 'node:net';
 import express from 'express';
 import {rateLimit} from 'express-rate-limit';
 import helmet from 'helmet';
 import {TOTP} from 'otpauth';
 import {randomInt,randomUUID,randomBytes,createHmac,timingSafeEqual,createCipheriv,createDecipheriv} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
+// Keep a bounded client label. Never persist the original request headers.
+function requestSource(req,signal){
+ const raw=(req.ip||'').replace(/^::ffff:(?=\d+\.)/i,'');
+ const ip=isIP(raw)&&!raw.includes('%')?raw:'';
+ const ua=(req.get('user-agent')||'').slice(0,1024);
+ const match=rules=>rules.find(([pattern])=>pattern.test(ua))?.[1];
+ const name=match([[/googleimageproxy/i,'Google 图片代理'],[/yahoo.*proxy/i,'Yahoo 图片代理'],
+   [/outlook|microsoft office/i,'Microsoft Outlook'],[/thunderbird/i,'Thunderbird'],[/apple ?mail|Mail\/[\d.]+ CFNetwork/i,'Apple Mail'],
+   [/qqmail|foxmail/i,'QQ 邮箱 / Foxmail'],[/netease|mailmaster/i,'网易邮箱'],[/gmail/i,'Gmail']]);
+ if(signal==='proxy'||signal==='scanner')return {ip,client:name||(signal==='proxy'?'图片代理':'未识别')};
+ const browser=match([[/Edg[AiOS]*\//i,'Edge'],[/OPR\//i,'Opera'],[/Firefox\/|FxiOS\//i,'Firefox'],[/Chrome\/|CriOS\//i,'Chrome'],[/Safari\//i,'Safari']]);
+ const os=match([[/iPhone|iPod/i,'iOS'],[/iPad/i,'iPadOS'],[/Android/i,'Android'],[/Windows/i,'Windows'],[/Macintosh|Mac OS X/i,'macOS'],[/Linux/i,'Linux']]);
+ return {ip,client:[name||browser,os].filter(Boolean).join(' · ')||'未识别'};
+}
 const day=86400000;
 const uid=()=>randomUUID();
 const uuid=s=>typeof s==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(s);
@@ -241,8 +256,17 @@ export function createApp(db,env,mail,send=deliver){
  });
  member('events',async(c,m,b)=>{
    check(Number.isSafeInteger(b.after)&&b.after>=0);
-   const events=await rows(c,"SELECT e.seq,t.send_key AS id,t.digest,t.id AS track,e.kind,e.slot,e.stamp,e.signal FROM events e JOIN tracks t ON e.track=t.id WHERE t.owner=$1 AND t.expires>$2 AND e.published AND e.seq>$3 ORDER BY e.seq LIMIT 500",m.id,Date.now(),b.after);
-   return {events:events.map(e=>({...e,seq:Number(e.seq),stamp:Number(e.stamp)}))};
+   const events=await rows(c,"SELECT e.seq,t.send_key AS id,t.digest,t.id AS track,e.kind,e.slot,e.stamp,e.signal,e.source_detail FROM events e JOIN tracks t ON e.track=t.id WHERE t.owner=$1 AND t.expires>$2 AND e.published AND e.seq>$3 ORDER BY e.seq LIMIT 500",m.id,Date.now(),b.after);
+   return {events:events.map(({source_detail,...e})=>{
+     const result={...e,seq:Number(e.seq),stamp:Number(e.stamp)};
+     if(source_detail){
+       try{
+         const {ip,client}=open(source_detail);
+         return {...result,ip,client};
+       }catch{/* A damaged source should not block the feed. */}
+     }
+     return result;
+   })};
  });
  function classify(req){
    const ua=req.get('user-agent')||'';
@@ -268,7 +292,9 @@ export function createApp(db,env,mail,send=deliver){
        if(!t||!m||m.frozen||!['active','reserved'].includes(t.status)||Number(t.expires)<=Date.now()||pixel&&!t.pixel)return;
        const signal=classify(req),stamp=Date.now();
        if(!t.premium&&await one(c,'SELECT 1 FROM events WHERE track=$1 AND signal=$2',id,signal))return;
-       await rows(c,'INSERT INTO events(track,kind,slot,signal,stamp,bucket,published) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING',id,pixel?'open':'click',slot,signal,stamp,Math.floor(stamp/300000),t.status==='active');
+       const source=pixel?requestSource(req,signal):null;
+       const fingerprint=source&&t.premium?mac(JSON.stringify(['open',id,source])):'';
+       await rows(c,'INSERT INTO events(track,kind,slot,signal,stamp,bucket,published,source_detail,source_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING',id,pixel?'open':'click',slot,signal,stamp,Math.floor(stamp/300000),t.status==='active',source?seal(source):null,fingerprint);
      });
    }catch{console.error('collector: database unavailable')}
    finally{
