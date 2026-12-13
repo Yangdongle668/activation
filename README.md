@@ -90,3 +90,9 @@ docker compose exec -T app node src/admin-qr.mjs
 - 定期运行 `docker compose exec -T db pg_dump -U activation -Fc activation > activation.dump`，加密保存备份，并独立保管 .env。APP_SECRET 用于加密、检索和签名，直接更换或遗失会使原数据不可用。不要向仓库提交密钥或备份。
 - 升级前在隔离环境验证恢复，再拉取代码并运行 `bash deploy.sh`。不要删除生产卷。自动清理每 10 分钟运行一次。
 - 本地测试使用 Node 24、`npm ci`、`npm test`，通过 PGlite 和模拟验证码测试，不发送真实邮件。真实 SMTP、DNS、TLS、备份恢复和设备联调需在目标环境验收。
+
+## 2.1.2 绑定邮箱
+
+在原项目目录覆盖代码，保留原 .env、APP_SECRET 和数据库卷，执行 bash deploy.sh。启动时自动新增 mailbox_bindings 表。沿用原 1Panel HTTPS 反向代理与端口设置。不要在空目录启动第二套服务。
+
+Windows 与 Android 会员中心可按邮箱选择绑定、更新或解绑。POST /v1/mailboxes 通过会员设备会话鉴权，支持 list、save 和 remove。每会员最多 100 个邮箱配置，邮箱地址按小写去重。存储使用会员范围的地址摘要及 AES-256-GCM 加密的白名单字段，含地址、名称、服务器、端口、登录名和加密方式。不接收客户端邮箱密码作为配置字段。服务端可解密配置，请保护 APP_SECRET、数据库与备份。解绑移除云端配置，不影响任何设备已添加的本机邮箱。

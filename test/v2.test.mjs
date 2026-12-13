@@ -39,6 +39,23 @@ test('independent cloud',async t=>{
    return user;
  };
  const a=await login('one@example.test'),b=await login('two@example.test');
+ await t.test('mailbox settings persist, isolated by member, without secrets',async()=>{
+   const settings={host:'mail.example.test',user:'sales',security:'tls',port:993,password:'neverstore'};
+   const config={op:'save',address:'Sales@example.test',name:'Sales',imap:settings,smtp:{...settings,port:465},password:'neverstore'};
+   await call('mailboxes',{},'',401);
+   const saved=await call('mailboxes',config,a.token);
+   assert.equal(saved.mailboxes.length,1);
+   assert.equal(JSON.stringify(saved).includes('neverstore'),false);
+   const stored=(await db.query('SELECT config FROM mailbox_bindings')).rows[0].config;
+   assert.ok(!stored.includes('example.test'));
+   assert.deepEqual(await call('mailboxes',{},a.token),saved);
+   assert.equal((await call('mailboxes',{...config,name:'Changed'},a.token)).mailboxes.length,1);
+   assert.deepEqual((await call('mailboxes',{},b.token)).mailboxes,[]);
+   await call('mailboxes',{op:'remove',address:config.address},b.token);
+   assert.equal((await call('mailboxes',{},a.token)).mailboxes[0].name,'Changed');
+   await call('mailboxes',{...config,smtp:{...settings,port:465,security:'starttls'}},a.token,400);
+   assert.deepEqual((await call('mailboxes',{op:'remove',address:config.address},a.token)).mailboxes,[]);
+ });
  const reserve=(u,key=id(),links=[],s=200)=>call('tracks/reserve',{sendKey:key,digest:'a'.repeat(64),links,pixel:true},u.token,s);
  const key=id(),hit=(url,ua='Mail Client')=>fetch(url.replace('https://cloud.test',base),{redirect:'manual',headers:{'user-agent':ua}});
  const feed=u=>call('events',{after:0},u.token);

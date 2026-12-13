@@ -170,6 +170,34 @@ export function createApp(db,env,mail,send=deliver){
    res.json(result);
  });
  member('me',async()=>{});
+ member('mailboxes',async(c,m,b)=>{
+   const op=b.op??'list';
+   check(['list','save','remove'].includes(op));
+   if(op!=='list'){
+     const address=emailOf({email:b.address}),key=mac('mailbox:'+m.id+':'+address);
+     if(op==='remove')await rows(c,'DELETE FROM mailbox_bindings WHERE owner=$1 AND address_key=$2',m.id,key);
+     else{
+       const endpoint=(v,smtp)=>{
+         check(v&&typeof v.host==='string'&&/^[a-z0-9.-]{1,253}$/i.test(v.host));
+         const port=Number(v.port);
+         check(Number.isInteger(port)&&port>0&&port<=65535&&['tls','starttls'].includes(v.security));
+         check(!(smtp&&port===465&&v.security!=='tls'));
+         check(typeof v.user==='string'&&v.user.length<=320&&!/[\r\n]/.test(v.user));
+         return {host:v.host,port,user:v.user,security:v.security};
+       };
+       const data={address,name:trim(b.name||'',100),imap:endpoint(b.imap,false),smtp:endpoint(b.smtp,true)};
+       const count=await one(c,'SELECT COUNT(*) AS n FROM mailbox_bindings WHERE owner=$1 AND address_key<>$2',m.id,key);
+       check(Number(count.n)<100,'MAILBOX_LIMIT');
+       await rows(c,'INSERT INTO mailbox_bindings VALUES($1,$2,$3,$4) ON CONFLICT(owner,address_key) DO UPDATE SET config=excluded.config,updated=excluded.updated',m.id,key,seal({owner:m.id,key,data}),Date.now());
+     }
+   }
+   const configs=await rows(c,'SELECT address_key,config FROM mailbox_bindings WHERE owner=$1 ORDER BY updated DESC',m.id);
+   return {mailboxes:configs.map(r=>{
+     const value=open(r.config);
+     check(value.owner===m.id&&value.key===r.address_key);
+     return value.data;
+   })};
+ });
  member('logout',async(c,m)=>{await rows(c,'DELETE FROM devices WHERE id=$1',m.device);return {ok:true}});
  member('unbind',async(c,m,b)=>{
    check(uuid(b.id)&&b.id!==m.device);

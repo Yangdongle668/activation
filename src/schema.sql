@@ -45,3 +45,8 @@ CREATE TABLE IF NOT EXISTS activation_links(
 CREATE INDEX IF NOT EXISTS activation_expiry ON activation_links(expires);
 CREATE INDEX IF NOT EXISTS member_registration ON members(created DESC);
 CREATE INDEX IF NOT EXISTS grants_owner ON grants(owner,stamp DESC);
+
+CREATE TABLE IF NOT EXISTS mailbox_bindings(
+ owner uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+ address_key text NOT NULL, config text NOT NULL, updated bigint NOT NULL,
+ PRIMARY KEY(owner,address_key));
