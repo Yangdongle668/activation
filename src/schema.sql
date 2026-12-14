@@ -50,3 +50,13 @@ CREATE TABLE IF NOT EXISTS mailbox_bindings(
  owner uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
  address_key text NOT NULL, config text NOT NULL, updated bigint NOT NULL,
  PRIMARY KEY(owner,address_key));
+
+CREATE TABLE IF NOT EXISTS signature_versions(
+ owner uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+ address_key text NOT NULL, revision uuid NOT NULL, parts integer NOT NULL,
+ PRIMARY KEY(owner,address_key));
+CREATE TABLE IF NOT EXISTS signature_chunks(
+ owner uuid NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+ address_key text NOT NULL, revision uuid NOT NULL, part integer NOT NULL,
+ payload text NOT NULL, updated bigint NOT NULL,
+ PRIMARY KEY(owner,address_key,revision,part));

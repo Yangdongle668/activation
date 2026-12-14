@@ -82,6 +82,7 @@ export function createApp(db,env,mail,send=deliver){
  app.disable('x-powered-by');
  if(env.ONE_PROXY==='1')app.set('trust proxy',1);
  app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
+ app.post('/v1/signatures',gate(300,60000),express.json({limit:'640kb'}));
  app.use(express.json({limit:'48kb'}));
  app.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next()});
  app.get('/health',async(req,res)=>{await db.query('SELECT 1');res.json({service:'activation',version:2})});
@@ -175,7 +176,11 @@ export function createApp(db,env,mail,send=deliver){
    check(['list','save','remove'].includes(op));
    if(op!=='list'){
      const address=emailOf({email:b.address}),key=mac('mailbox:'+m.id+':'+address);
-     if(op==='remove')await rows(c,'DELETE FROM mailbox_bindings WHERE owner=$1 AND address_key=$2',m.id,key);
+     if(op==='remove'){
+       await rows(c,'DELETE FROM mailbox_bindings WHERE owner=$1 AND address_key=$2',m.id,key);
+       await eraseSignatures(c,m.id,key);
+       if(!await one(c,'SELECT 1 FROM mailbox_bindings WHERE owner=$1 LIMIT 1',m.id))await eraseSignatures(c,m.id,mac('mailbox:'+m.id+':'));
+     }
      else{
        const endpoint=(v,smtp)=>{
          check(v&&typeof v.host==='string'&&/^[a-z0-9.-]{1,253}$/i.test(v.host));
@@ -197,6 +202,49 @@ export function createApp(db,env,mail,send=deliver){
      check(value.owner===m.id&&value.key===r.address_key);
      return value.data;
    })};
+ });
+ async function eraseSignatures(c,owner,key){
+   await rows(c,'DELETE FROM signature_versions WHERE owner=$1 AND address_key=$2',owner,key);
+   await rows(c,'DELETE FROM signature_chunks WHERE owner=$1 AND address_key=$2',owner,key);
+ }
+ // The member transaction serializes commits. Incomplete uploads never replace the active revision.
+ member('signatures',async(c,m,b)=>{
+   const bindings=await rows(c,'SELECT address_key,config FROM mailbox_bindings WHERE owner=$1',m.id);
+   const scope=address=>mac('mailbox:'+m.id+':'+address);
+   const apply=bindings.map(r=>open(r.config).data.address);
+   if(apply.length)apply.push('');
+   if(b.op==='list'){
+     const versions=await rows(c,'SELECT address_key,revision,parts FROM signature_versions WHERE owner=$1',m.id);
+     return {items:apply.map(address=>{
+       const v=versions.find(row=>row.address_key===scope(address));
+       return {address,revision:v?.revision||'',parts:v?.parts||0};
+     })};
+   }
+   check(apply.includes(b.address),'BIND_FIRST');
+   const key=scope(b.address),part=b.part;
+   check(uuid(b.revision)&&Number.isInteger(part)&&part>=0&&part<24);
+   const active=await one(c,'SELECT revision,parts FROM signature_versions WHERE owner=$1 AND address_key=$2',m.id,key);
+   if(b.op==='read'){
+     if(active?.revision!==b.revision||part>=active.parts)fail(409,'SIGNATURE_CHANGED');
+     const row=await one(c,'SELECT payload FROM signature_chunks WHERE owner=$1 AND address_key=$2 AND revision=$3 AND part=$4',m.id,key,b.revision,part);
+     const data=open(row.payload);
+     check(data.key===key&&data.revision===b.revision&&data.part===part);
+     return {chunk:data.chunk};
+   }
+   check(b.op==='write'&&Number.isInteger(b.parts)&&b.parts>part&&b.parts<=24&&typeof b.chunk==='string'&&b.chunk.length>0&&b.chunk.length<=600000&&/^[a-zA-Z0-9+/=]+$/.test(b.chunk));
+   if((active?.revision||'')!==b.base||active?.revision===b.revision)fail(409,'SIGNATURE_CHANGED');
+   if(part===0){
+     await rows(c,'DELETE FROM signature_chunks WHERE owner=$1 AND address_key=$2 AND revision<>$3',m.id,key,active?.revision||b.revision);
+   }else{
+     const prev=await one(c,'SELECT count(*) n FROM signature_chunks WHERE owner=$1 AND address_key=$2 AND revision=$3 AND part<$4',m.id,key,b.revision,part);
+     check(Number(prev.n)===part,'SIGNATURE_CHANGED');
+   }
+   await rows(c,'INSERT INTO signature_chunks VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(owner,address_key,revision,part) DO UPDATE SET payload=excluded.payload,updated=excluded.updated',m.id,key,b.revision,part,seal({key,revision:b.revision,part,chunk:b.chunk}),Date.now());
+   if(part+1===b.parts){
+     await rows(c,'INSERT INTO signature_versions VALUES ($1,$2,$3,$4) ON CONFLICT(owner,address_key) DO UPDATE SET revision=excluded.revision,parts=excluded.parts',m.id,key,b.revision,b.parts);
+     await rows(c,'DELETE FROM signature_chunks WHERE owner=$1 AND address_key=$2 AND revision<>$3',m.id,key,b.revision);
+   }
+   return {ok:true};
  });
  member('logout',async(c,m)=>{await rows(c,'DELETE FROM devices WHERE id=$1',m.device);return {ok:true}});
  member('unbind',async(c,m,b)=>{
@@ -447,6 +495,7 @@ export function createApp(db,env,mail,send=deliver){
    res.status(err.status||500).json({error:err.reason||'SERVER'});
  });
  async function prune(){
+   await rows(db,'DELETE FROM signature_chunks WHERE updated<$1 AND NOT EXISTS (SELECT 1 FROM signature_versions v WHERE v.owner=signature_chunks.owner AND v.address_key=signature_chunks.address_key AND v.revision=signature_chunks.revision)',Date.now()-day);
    await rows(db,'DELETE FROM activation_links WHERE expires<$1',Date.now());
    await rows(db,'DELETE FROM challenges WHERE created<$1',Date.now()-300000);
    await rows(db,'DELETE FROM devices WHERE expires<$1',Date.now());
