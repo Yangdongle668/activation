@@ -34,7 +34,7 @@ const eq=(a,b)=>typeof a==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)
 const gif=Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7','base64');
 const session=req=>(req.get('authorization')||'').match(/^Bearer ([a-f0-9]{64})$/)?.[1];
 const caps=(m)=>Number(m.expires)>Date.now()?m.plan:'free';
-const limit=(m)=>caps(m)==='free'?1:3;
+const limit=(m)=>caps(m)==='free'?3:10;
 const trim=(s,n)=>typeof s==='string'?s.trim().slice(0,n):'';
 const devices=(c,id)=>rows(c,'SELECT id,name,seen FROM devices WHERE owner=$1 AND expires>$2 ORDER BY seen DESC,id',id,Date.now());
 const gate=(n,ms)=>rateLimit({limit:n,windowMs:ms,standardHeaders:true,legacyHeaders:false,message:{error:'RATE_LIMIT'}});
@@ -83,6 +83,7 @@ export function createApp(db,env,mail,send=deliver){
  if(env.ONE_PROXY==='1')app.set('trust proxy',1);
  app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
  app.post('/v1/signatures',gate(300,60000),express.json({limit:'640kb'}));
+ app.post('/v1/translate',gate(100,60000),express.json({limit:'64kb'}));
  app.use(express.json({limit:'48kb'}));
  app.use((req,res,next)=>{res.set('Cache-Control','private, no-store');next()});
  app.get('/health',async(req,res)=>{await db.query('SELECT 1');res.json({service:'activation',version:2})});
@@ -168,7 +169,25 @@ export function createApp(db,env,mail,send=deliver){
      if(!updated)fail(401,'SESSION');
      return await fn(c,m,req.body||{})??await snapshot(c,await one(c,'SELECT * FROM members WHERE id=$1',m.id),m.device);
    });
-   res.json(result);
+   res.json(typeof result==='function'?await result():result);
+ });
+ const relayConfig=async c=>{
+   const record=await one(c,'SELECT secret FROM translation_config WHERE id=1');
+   return record?open(record.secret):{base:'',token:''};
+ };
+ member('translate',async(c,m,b)=>{
+   check(typeof b.text==='string'&&b.text.length<=12000);
+   const {base,token}=await relayConfig(c);
+   if(!base)fail(503,'RELAY');
+   return async()=>{
+     try{
+       const r=await fetch(base+'/v1/translate',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),
+        headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},
+        body:JSON.stringify({text:b.text,target:b.target==='zh-TW'?'zh-TW':'zh-CN',source:b.source==='en'?'en':'auto'})});
+       if(r.ok){const {translatedText}=await r.json();if(typeof translatedText==='string'&&translatedText.trim())return {translatedText}}
+     }catch{}
+     fail(503,'RELAY');
+   };
  });
  member('me',async()=>{});
  member('mailboxes',async(c,m,b)=>{
@@ -192,7 +211,7 @@ export function createApp(db,env,mail,send=deliver){
        };
        const data={address,name:trim(b.name||'',100),imap:endpoint(b.imap,false),smtp:endpoint(b.smtp,true)};
        const count=await one(c,'SELECT COUNT(*) AS n FROM mailbox_bindings WHERE owner=$1 AND address_key<>$2',m.id,key);
-       check(Number(count.n)<100,'MAILBOX_LIMIT');
+       if(caps(m)==='free'&&Number(count.n)>=5&&!await one(c,'SELECT 1 FROM mailbox_bindings WHERE owner=$1 AND address_key=$2',m.id,key))fail(403,'MAILBOX_LIMIT');
        await rows(c,'INSERT INTO mailbox_bindings VALUES($1,$2,$3,$4) ON CONFLICT(owner,address_key) DO UPDATE SET config=excluded.config,updated=excluded.updated',m.id,key,seal({owner:m.id,key,data}),Date.now());
      }
    }
@@ -420,6 +439,14 @@ export function createApp(db,env,mail,send=deliver){
    }
    if((admins.get(key)||0)<=Date.now())fail(401,'ADMIN_SESSION');
    const op=req.params.op,b=req.body||{},reason=trim(b.reason,100);
+   if(op==='relaySave'){
+     let base=trim(b.base,500).replace(/\/+$/,'');
+     if(base&&!base.includes('://'))base='http://'+base+(base.includes(':')?'':':3000');
+     check(!base||/^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(base));
+     const old=await relayConfig(db),token=trim(b.token,2048)||(base===old.base&&!b.clear?old.token:'');
+     await rows(db,'INSERT INTO translation_config VALUES(1,$1) ON CONFLICT(id) DO UPDATE SET secret=excluded.secret',seal({base,token}));
+     return res.json({base,hasToken:!!token});
+   }
    if(op==='resend'||op==='cancelInvite'){
      check(reason.length>=2&&/^[a-f0-9]{64}$/.test(b.ref));
      const pending=await one(db,"SELECT email FROM activation_links WHERE digest=$1 AND kind='register' AND expires>$2",b.ref,Date.now());
@@ -436,7 +463,8 @@ export function createApp(db,env,mail,send=deliver){
        const cfg=await one(c,'SELECT * FROM settings');
        const smtp=await smtpConfig(c);
        if(smtp)delete smtp.password;
-       return {...await readOps(c,'metrics',b),config:{...cfg,public_origin:cfg.public_origin||fallback,link_hosts:hostList(cfg).join(',')},smtp,
+       const relay=await relayConfig(c);
+       return {relay:{base:relay.base,hasToken:!!relay.token},...await readOps(c,'metrics',b),config:{...cfg,public_origin:cfg.public_origin||fallback,link_hosts:hostList(cfg).join(',')},smtp,
          audit:await rows(c,'SELECT * FROM audit ORDER BY seq DESC LIMIT 5')};
      }
      check(reason.length>=2);

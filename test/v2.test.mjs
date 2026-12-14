@@ -39,6 +39,23 @@ test('independent cloud',async t=>{
    return user;
  };
  const a=await login('one@example.test'),b=await login('two@example.test');
+ await t.test('translation only, no hosted AI, free plan allows three devices',async t=>{
+   assert.equal(a.deviceLimit,3);
+   const original=global.fetch;
+   t.after(()=>global.fetch=original);
+   global.fetch=async(url,opts)=>{
+     if(String(url).startsWith(base))return original(url,opts);
+     assert.equal(url,'http://192.0.2.1:3000/v1/translate');
+     assert.equal(opts.headers.authorization,'Bearer private-key');
+     assert.equal(JSON.parse(opts.body).text,'Hello');
+     return Response.json({translatedText:'你好'});
+   };
+   await admin('relaySave',{base:'192.0.2.1',token:'private-key'});
+   assert.doesNotMatch(JSON.stringify(await admin('overview')),/private-key/);
+   assert.equal((await call('translate',{text:'Hello'},a.token)).translatedText,'你好');
+   assert.equal((await fetch(base+'/v1/ai',{method:'POST'})).status,404);
+ });
+
  await t.test('mailbox settings persist, isolated by member, without secrets',async()=>{
    const settings={host:'mail.example.test',user:'sales',security:'tls',port:993,password:'neverstore'};
    const config={op:'save',address:'Sales@example.test',name:'Sales',imap:settings,smtp:{...settings,port:465},password:'neverstore'};

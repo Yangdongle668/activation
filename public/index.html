@@ -30,6 +30,7 @@
 <div><button value="smtpTest" class="secondary">仅发送测试</button> <button value="smtpSave">测试并保存</button></div>
 </form><p id="mailResult" role="status">测试邮件被服务器接受后才会保存新配置。请检查测试收件箱。</p></article>
 
+<article><h2>邮件翻译中转</h2><form id="relay" autocomplete="off"><label>中转 IP 或 HTTPS 地址<input name="base" placeholder="192.0.2.1 或 https://translate.example.com"></label><label>访问令牌（可选）<input name="token" type="password" autocomplete="new-password"></label><label><input name="clear" type="checkbox">清除旧令牌</label><button>保存中转</button></form><p id="relayStatus">裸 IP 默认使用 HTTP 3000，公网建议使用 HTTPS。留空地址停用中转。</p></article>
 <article><h2>追踪与试用</h2><form id="settings"><label>免费每月封数<input name="monthly" type="number" min="0" max="10000" required></label><label>试用天数<input name="trial" type="number" min="0" max="90" required></label><label><input name="active" type="checkbox"> 允许新增追踪</label><button>保存策略</button></form></article>
 </div><div id="vouchers" hidden><article><h2>签发兑换码</h2><form id="issue"><label>会员天数<input name="days" type="number" value="30" min="1" max="3660" required></label><label>数量<input name="count" type="number" min="1" max="100" value="1" required></label><button>生成兑换码</button></form><p>有效期 90 天，明文只显示一次。请及时保存。</p><pre id="codes"></pre><button id="revoke">作废未使用的兑换码</button></article>
 </div>
@@ -39,4 +40,4 @@
 <div class="scroll"><table id="records"></table></div><div class="pager"><button class="secondary" id="prev">上一页</button><span id="page"></span><button class="secondary" id="next">下一页</button></div></article>
 <dialog id="drawer"><button class="secondary" id="dismiss">关闭</button><div id="detail"></div><p id="detailError" role="alert"></p></dialog>
 <dialog id="confirm"><form id="action"><h2 id="actionTitle"></h2><p id="impact"></p><label id="daysBox">增加天数<input type="number" name="days" value="30" min="1" max="3660"></label><label>操作原因<input name="reason" minlength="2" maxlength="100" required></label><div class="pager"><button type="button" class="secondary" id="cancel">取消</button><button>确定</button></div></form></dialog>
-</section></main><script src="/admin/admin.js?v=4"></script></body></html>
+</section></main><script src="/admin/admin.js?v=23"></script></body></html>

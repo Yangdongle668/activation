@@ -36,7 +36,7 @@ ALTER TABLE settings ADD COLUMN IF NOT EXISTS public_origin text;
 UPDATE settings SET public_origin=regexp_replace(public_origin, ':1763/?$', '')
  WHERE public_origin ~ '^https://[a-zA-Z0-9.-]+:1763/?$';
 CREATE TABLE IF NOT EXISTS smtp_config(id int PRIMARY KEY CHECK(id=1), secret text NOT NULL);
-INSERT INTO settings(id,monthly,trial,active) VALUES (1,20,14,true) ON CONFLICT DO NOTHING;
+INSERT INTO settings(id,monthly,trial,active) VALUES (1,10,14,true) ON CONFLICT DO NOTHING;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS password_hash text;
 ALTER TABLE members ADD COLUMN IF NOT EXISTS note text NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS activation_links(
@@ -60,3 +60,5 @@ CREATE TABLE IF NOT EXISTS signature_chunks(
  address_key text NOT NULL, revision uuid NOT NULL, part integer NOT NULL,
  payload text NOT NULL, updated bigint NOT NULL,
  PRIMARY KEY(owner,address_key,revision,part));
+
+CREATE TABLE IF NOT EXISTS translation_config(id int PRIMARY KEY, secret text NOT NULL);

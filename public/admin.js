@@ -22,6 +22,7 @@ function row(box,label,items=[]){
 }
 async function load(){
  const overview=await req('overview');const {config,smtp}=overview;
+ if(!$('relay').dataset.dirty)fillRelay(overview.relay);
  const site=$('site').elements,mail=$('smtp').elements;
  if(!$('site').dataset.dirty){
   site.origin.value=config.public_origin||(location.protocol==='https:'?'https://'+location.hostname:'');
@@ -230,3 +231,16 @@ else fetch('/v1/admin/session').then(r=>r.json()).then(({lifetime})=>{
   run(load);
  }
 }).catch(()=>{});
+
+function fillRelay(r){
+ const f=$('relay').elements;
+ f.base.value=r?.base||'';f.token.value='';f.clear.checked=false;
+ f.token.placeholder=r?.hasToken?'已保存，地址不变时可留空':'可选';
+}
+$('relay').oninput=()=>$('relay').dataset.dirty='1';
+$('relay').onsubmit=e=>{e.preventDefault();run(async()=>{
+ const f=e.target.elements;
+ const result=await req('relaySave',{base:f.base.value,token:f.token.value,clear:f.clear.checked});
+ fillRelay(result);delete e.target.dataset.dirty;
+ $('relayStatus').textContent=result.base?'已保存中转地址，请在客户端测试翻译。':'翻译中转已停用。';
+})};
