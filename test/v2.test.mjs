@@ -18,7 +18,7 @@ test('independent cloud',async t=>{
  const base='http://127.0.0.1:'+server.address().port;
  let cookie='';
  const call=async(path,b={},token='',status=200)=>{
-   const r=await fetch(base+'/v1/'+path,{method:'POST',body:JSON.stringify(b),headers:{'content-type':'application/json',authorization:'Bearer '+token,cookie:token===env.ADMIN_TOKEN?cookie:''}});
+   const r=await fetch(base+'/v1/'+path,{method:'POST',body:JSON.stringify(b),headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{}),cookie:token===env.ADMIN_TOKEN?cookie:''}});
    if(path==='admin/login')cookie=r.headers.get('set-cookie').split(';')[0];
    const o=await r.json();assert.equal(r.status,status,path+' '+JSON.stringify(o));return o;
  };
@@ -47,12 +47,22 @@ test('independent cloud',async t=>{
      if(String(url).startsWith(base))return original(url,opts);
      assert.equal(url,'http://192.0.2.1:3000/v1/translate');
      assert.equal(opts.headers.authorization,'Bearer private-key');
-     assert.equal(JSON.parse(opts.body).text,'Hello');
+     if(JSON.parse(opts.body).text==='failure')return new Response('',{status:503});
      return Response.json({translatedText:'你好'});
    };
    await admin('relaySave',{base:'192.0.2.1',token:'private-key'});
    assert.doesNotMatch(JSON.stringify(await admin('overview')),/private-key/);
-   assert.equal((await call('translate',{text:'Hello'},a.token)).translatedText,'你好');
+   const input=i=>({mail:String(i).padStart(64,'0'),text:'Hello'});
+   await call('translate',{...input(0),text:'failure'},a.token,503);
+   for(const i of [1,1,2,3,4,5])assert.equal((await call('translate',input(i),a.token)).translatedText,'你好');
+   assert.equal((await call('translate',{...input(1),op:'complete'},a.token)).used,5);
+   await call('translate',input(6),a.token,429);
+   const installation=id();
+   for(let i=1;i<=5;i++)await call('translate',{...input(i),installation});
+   await call('translate',{...input(6),installation},'',429);
+   await call('translate',{...input(1),installation});
+   await call('translate',input(1),b.token);
+
    assert.equal((await fetch(base+'/v1/ai',{method:'POST'})).status,404);
  });
 
@@ -113,6 +123,7 @@ test('independent cloud',async t=>{
    await reserve(b,id(),['https://products.test/'],403);
    const started=await call('trial',{},a.token);
    assert.equal(started.plan,'trial');
+   assert.equal((await call('translate',{op:'config'},a.token)).limit,null);
    assert.equal((await call('trial',{},a.token)).expires,started.expires);
    const [code]=(await admin('issue',{days:30,count:1})).codes;
    const vip=await call('redeem',{code},a.token);

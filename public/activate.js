@@ -5,7 +5,7 @@ function invalid(){result.textContent='链接无效、已使用或已过期。�
 if(!token)invalid();
 fetch('/v1/auth/plans',{method:'POST'}).then(r=>r.json()).then(p=>{
  if(!Number.isInteger(p.monthly))return;
- document.getElementById('terms').textContent='免费版每月 '+p.monthly+' 封 · 7 天首次信号 · 3 台设备 · 5 个邮箱。VIP 支持 10 台设备及自定义 AI API。'+(p.trial?'符合条件的新会员可领取 '+p.trial+' 天试用，到期恢复免费权益，不自动扣费。':'可通过兑换码开通。')+(p.links?'VIP 支持授权域名链接追踪。':'');
+ document.getElementById('terms').textContent='免费版每月可追踪 '+p.monthly+' 封 · 7 天首次信号 · 3 台设备 · 5 个邮箱 · 每天翻译 5 封。VIP 支持 10 台设备、无限量翻译、自备 AI API、客户分析与时间线。'+(p.trial?'符合条件的新会员可领取 '+p.trial+' 天试用，到期恢复免费权益，不自动扣费。':'可通过兑换码开通。')+(p.links?'VIP 支持授权域名链接追踪。':'');
 }).catch(()=>{});
 form.onsubmit=async e=>{
  e.preventDefault();

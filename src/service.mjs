@@ -159,6 +159,11 @@ export function createApp(db,env,mail,send=deliver){
  });
  const member=(path,fn)=>app.post('/v1/'+path,async(req,res)=>{
    const token=session(req);
+   if(!token&&path==='translate'&&!req.get('authorization')){
+     check(uuid(req.body?.installation),'SESSION');
+     const result=await db.transaction(c=>fn(c,{guest:mac('device:'+req.body.installation)},req.body));
+     return res.json(typeof result==='function'?await result():result);
+   }
    if(!token)fail(401,'SESSION');
    const result=await db.transaction(async c=>{
      const m=await one(c,'SELECT m.*,d.id AS device FROM members m JOIN devices d ON d.owner=m.id WHERE d.credential=$1 AND d.expires>$2 FOR UPDATE OF m',mac(token),Date.now());
@@ -176,17 +181,41 @@ export function createApp(db,env,mail,send=deliver){
    return record?open(record.secret):{base:'',token:''};
  };
  member('translate',async(c,m,b)=>{
-   check(typeof b.text==='string'&&b.text.length<=12000);
+   const date=Math.floor((Date.now()+28800000)/day);
+   const unlimited=!m.guest&&caps(m)!=='free';
+   const scope=m.guest||mac('member:'+m.id);
    const {base,token}=await relayConfig(c);
+   const summary=async()=>{
+     const row=await one(c,'SELECT count(*) AS n FROM translation_usage WHERE scope=$1 AND day_no=$2 AND success',scope,date);
+     return {used:Number(row.n),limit:unlimited?null:5,ready:!!base,revision:mac('relay:'+base),day:date};
+   };
+   if(b.op==='config')return summary();
+   check(typeof b.mail==='string'&&/^[a-f0-9]{64}$/.test(b.mail),'MAIL_ID');
+   const mail=mac('translated:'+b.mail);
+   if(b.op==='complete'){
+     if(!unlimited)await rows(c,'UPDATE translation_usage SET reported=true WHERE scope=$1 AND day_no=$2 AND mail=$3 AND success',scope,date,mail);
+     return summary();
+   }
+   check(typeof b.text==='string'&&b.text.trim()&&b.text.length<=12000);
    if(!base)fail(503,'RELAY');
+   if(!unlimited){
+     await rows(c,'INSERT INTO translation_days VALUES($1,$2) ON CONFLICT DO NOTHING',scope,date);
+     await one(c,'SELECT scope FROM translation_days WHERE scope=$1 AND day_no=$2 FOR UPDATE',scope,date);
+     const n=await one(c,'SELECT count(*) AS n FROM translation_usage WHERE scope=$1 AND day_no=$2 AND mail<>$3 AND (success OR (active>0 AND stamp>$4))',scope,date,mail,Date.now()-90000);
+     if(Number(n.n)>=5)fail(429,'TRANSLATION_LIMIT');
+     await rows(c,'INSERT INTO translation_usage(scope,day_no,mail,active,stamp) VALUES($1,$2,$3,1,$4) ON CONFLICT(scope,day_no,mail) DO UPDATE SET active=translation_usage.active+1,stamp=$4',scope,date,mail,Date.now());
+   }
    return async()=>{
+     let result;
      try{
        const r=await fetch(base+'/v1/translate',{method:'POST',redirect:'error',signal:AbortSignal.timeout(18000),
         headers:{'content-type':'application/json',...(token?{authorization:'Bearer '+token}:{})},
         body:JSON.stringify({text:b.text,target:b.target==='zh-TW'?'zh-TW':'zh-CN',source:b.source==='en'?'en':'auto'})});
-       if(r.ok){const {translatedText}=await r.json();if(typeof translatedText==='string'&&translatedText.trim())return {translatedText}}
+       if(r.ok){const {translatedText}=await r.json();if(typeof translatedText==='string'&&translatedText.trim())result=translatedText}
      }catch{}
-     fail(503,'RELAY');
+     if(!unlimited)await rows(db,'UPDATE translation_usage SET active=GREATEST(0,active-1),success=success OR $4 WHERE scope=$1 AND day_no=$2 AND mail=$3',scope,date,mail,!!result);
+     if(!result)fail(503,'RELAY');
+     return {translatedText:result};
    };
  });
  member('me',async()=>{});
@@ -523,6 +552,7 @@ export function createApp(db,env,mail,send=deliver){
    res.status(err.status||500).json({error:err.reason||'SERVER'});
  });
  async function prune(){
+   await rows(db,'DELETE FROM translation_days WHERE day_no<$1',Math.floor((Date.now()+28800000)/day)-1);
    await rows(db,'DELETE FROM signature_chunks WHERE updated<$1 AND NOT EXISTS (SELECT 1 FROM signature_versions v WHERE v.owner=signature_chunks.owner AND v.address_key=signature_chunks.address_key AND v.revision=signature_chunks.revision)',Date.now()-day);
    await rows(db,'DELETE FROM activation_links WHERE expires<$1',Date.now());
    await rows(db,'DELETE FROM challenges WHERE created<$1',Date.now()-300000);
