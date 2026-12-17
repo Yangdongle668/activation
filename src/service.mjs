@@ -82,6 +82,7 @@ export function createApp(db,env,mail,send=deliver){
  app.disable('x-powered-by');
  if(env.ONE_PROXY==='1')app.set('trust proxy',1);
  app.use(helmet({crossOriginResourcePolicy:{policy:'cross-origin'}}));
+ app.post('/v1/business',gate(20,60000),express.json({limit:'1mb'}));
  app.post('/v1/signatures',gate(300,60000),express.json({limit:'640kb'}));
  app.post('/v1/translate',gate(100,60000),express.json({limit:'64kb'}));
  app.use(express.json({limit:'48kb'}));
@@ -256,6 +257,25 @@ export function createApp(db,env,mail,send=deliver){
    await rows(c,'DELETE FROM signature_chunks WHERE owner=$1 AND address_key=$2',owner,key);
  }
  // The member transaction serializes commits. Incomplete uploads never replace the active revision.
+ member('business',async(c,m,b)=>{
+   const items=await rows(c,'SELECT revision,stamp FROM business_backups WHERE owner=$1 ORDER BY stamp DESC',m.id);
+   if(b.op==='list')return {items};
+   if(b.op==='get'){
+     if(!items.some(x=>x.revision===b.revision))fail(404,'BACKUP_MISSING');
+     return one(c,'SELECT payload FROM business_backups WHERE owner=$1 AND revision=$2',m.id,b.revision);
+   }
+   if((items[0]?.revision||'')!==b.base)fail(409,'BUSINESS_CONFLICT');
+   if(b.op==='clear'){
+     await c.query('DELETE FROM business_backups WHERE owner=$1',[m.id]);
+     return {ok:true};
+   }
+   if(caps(m)==='free')fail(403,'BUSINESS_VIP');
+   check(b.op==='put'&&typeof b.payload==='string'&&b.payload.length<=980000&&/^[A-Za-z0-9+/]{60,}={0,2}$/.test(b.payload)&&Buffer.from(b.payload,'base64').subarray(0,8).toString()==='YJDATA01','PAYLOAD');
+   const revision=uid(),stamp=Math.max(Date.now(),Number(items[0]?.stamp||0)+1);
+   await c.query('INSERT INTO business_backups VALUES($1,$2,$3,$4)',[m.id,revision,stamp,b.payload]);
+   for(const old of items.slice(2))await c.query('DELETE FROM business_backups WHERE owner=$1 AND revision=$2',[m.id,old.revision]);
+   return {revision,stamp};
+ });
  member('signatures',async(c,m,b)=>{
    const bindings=await rows(c,'SELECT address_key,config FROM mailbox_bindings WHERE owner=$1',m.id);
    const scope=address=>mac('mailbox:'+m.id+':'+address);

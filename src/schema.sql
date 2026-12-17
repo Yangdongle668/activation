@@ -69,3 +69,5 @@ CREATE TABLE IF NOT EXISTS translation_usage(
  scope text NOT NULL, day_no int NOT NULL, mail text NOT NULL, active int NOT NULL DEFAULT 0,
  success boolean NOT NULL DEFAULT false, reported boolean NOT NULL DEFAULT false, stamp bigint NOT NULL,
  PRIMARY KEY(scope,day_no,mail), FOREIGN KEY(scope,day_no) REFERENCES translation_days ON DELETE CASCADE);
+
+CREATE TABLE IF NOT EXISTS business_backups(owner uuid REFERENCES members(id) ON DELETE CASCADE,revision uuid,stamp bigint NOT NULL,payload text NOT NULL,PRIMARY KEY(owner,revision));

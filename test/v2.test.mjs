@@ -127,6 +127,18 @@ test('independent cloud',async t=>{
    assert.equal((await call('trial',{},a.token)).expires,started.expires);
    const [code]=(await admin('issue',{days:30,count:1})).codes;
    const vip=await call('redeem',{code},a.token);
+   const upload={op:'put',base:'',payload:Buffer.from('YJDATA01'+'x'.repeat(64)).toString('base64')};
+   await call('business',upload,b.token,403);
+   const first=await call('business',upload,a.token);
+   await call('business',upload,a.token,409);
+   const download={op:'get',revision:first.revision};
+   await call('business',download,b.token,404);
+   assert.equal((await call('business',download,a.token)).payload,upload.payload);
+   upload.base=first.revision;
+   for(let i=0;i<3;i++)upload.base=(await call('business',upload,a.token)).revision;
+   assert.equal((await call('business',{op:'list'},a.token)).items.length,3);
+   await call('business',download,a.token,404);
+   await call('business',{op:'clear',base:upload.base},a.token);
    assert.equal(vip.plan,'vip');
    assert.equal((await call('redeem',{code},a.token)).expires,vip.expires);
    await call('redeem',{code},b.token,409);
